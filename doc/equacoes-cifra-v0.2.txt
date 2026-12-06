@@ -1,0 +1,435 @@
+Sim. Agora dá pra fechar isso bit a bit, sem deixar F como caixa-preta. Vou chamar essa versão de v0.2. Importante: as partes marcadas como “custom” são da nossa cifra; não estou fingindo que fazem parte do AES ou do Argon2id padrão.
+
+1. Fase memory-hard — Argon2id
+
+Entrada:
+
+K\in\{0,1\}^{10240}
+
+e o salt público s. Usamos:
+
+m=1\text{ GiB},\qquad t=3,\qquad p=4
+
+e pedimos exatamente 10.240 bits de saída:
+
+\boxed{
+K^\star=
+\operatorname{Argon2id}
+(K,s,m=1\text{ GiB},t=3,p=4,\tau=1280\text{ bytes})
+}
+
+Logo:
+
+|K^\star|=1280\text{ bytes}=10240\text{ bits}.
+
+Sem secret adicional e sem associated data.
+
+Dividimos:
+
+\boxed{
+K^\star=W_0\parallel W_1\parallel\cdots\parallel W_{319}
+}
+
+com:
+
+|W_i|=32.
+
+Portanto:
+
+320\times32=10240.
+
+Aqui cada W_i corresponde à rodada i.
+
+⸻
+
+2. Expansão AES-like de 32 → 128 bits
+
+Agora vem exatamente a parte que você queria pegar do AES.
+
+Definimos primeiro:
+
+\operatorname{RotWord}
+([a_0,a_1,a_2,a_3])
+=
+[a_1,a_2,a_3,a_0]
+
+e:
+
+\operatorname{SubWord}(x)
+=
+S_{AES}(x_0)\parallel
+S_{AES}(x_1)\parallel
+S_{AES}(x_2)\parallel
+S_{AES}(x_3).
+
+O Rcon:
+
+Rcon(n)=
+[rc_n,00,00,00]
+
+com:
+
+rc_1=01
+
+e:
+
+rc_{n+1}=\operatorname{xtime}(rc_n)
+
+no mesmo GF(2^8) do AES.
+
+Para distinguir as centenas de expansões, acrescentamos um contador de 32 bits:
+
+CTR(n)=BE32(n).
+
+Definimos então a transformação AES-like:
+
+\boxed{
+G_n(x)=
+\operatorname{SubWord}(\operatorname{RotWord}(x))
+\oplus Rcon(n)
+\oplus CTR(n)
+}
+
+O CTR é uma extensão nossa; RotWord, SubWord e Rcon vêm do key schedule do AES.
+
+Para cada rodada i\in[0,319]:
+
+X_{i,0}=G_{4i+1}(W_i)
+
+X_{i,1}
+=
+X_{i,0}\oplus G_{4i+2}(X_{i,0})
+
+X_{i,2}
+=
+X_{i,1}\oplus G_{4i+3}(X_{i,1})
+
+X_{i,3}
+=
+X_{i,2}\oplus G_{4i+4}(X_{i,2})
+
+e finalmente:
+
+\boxed{
+RK_i=
+X_{i,0}\parallel
+X_{i,1}\parallel
+X_{i,2}\parallel
+X_{i,3}
+}
+
+portanto:
+
+\boxed{|RK_i|=128}.
+
+Assim fica literalmente:
+
+\boxed{
+W_i:32\text{ bits}
+\longrightarrow
+RK_i:128\text{ bits}
+}
+
+para cada uma das 320 rodadas.
+
+⸻
+
+3. BlaMka
+
+Agora a parte herdada do Argon2.
+
+Para:
+
+x,y\in\{0,1\}^{64}
+
+definimos:
+
+lo_{32}(x)=x\bmod2^{32}.
+
+Então:
+
+\boxed{
+BM(x,y)=
+x+y+
+2\cdot lo_{32}(x)\cdot lo_{32}(y)
+\pmod{2^{64}}
+}
+
+Essa é a operação BlaMka.
+
+⸻
+
+4. Quarter-round Q
+
+Para quatro words de 64 bits:
+
+(a,b,c,d)
+
+fazemos exatamente:
+
+a\leftarrow BM(a,b)
+
+d\leftarrow ROTR_{64}(d\oplus a,32)
+
+c\leftarrow BM(c,d)
+
+b\leftarrow ROTR_{64}(b\oplus c,24)
+
+a\leftarrow BM(a,b)
+
+d\leftarrow ROTR_{64}(d\oplus a,16)
+
+c\leftarrow BM(c,d)
+
+b\leftarrow ROTR_{64}(b\oplus c,63).
+
+Resumindo:
+
+\boxed{
+Q(a,b,c,d)=(a',b',c',d')
+}
+
+depois dessas oito operações.
+
+Aqui não estamos inventando as constantes:
+
+\boxed{32,\;24,\;16,\;63}
+
+são justamente as usadas no núcleo BlaMka/Argon2.
+
+⸻
+
+5. Função F
+
+Agora fechamos finalmente aquela parte que estava faltando.
+
+Cada round key é:
+
+RK_i=K_{i,0}\parallel K_{i,1}
+
+com:
+
+|K_{i,0}|=|K_{i,1}|=64.
+
+A entrada de F é o lado direito da Feistel:
+
+R_i\in\{0,1\}^{64}.
+
+Também definimos:
+
+I_i=LE64(i).
+
+Estado inicial de F:
+
+\boxed{
+(a_0,b_0,c_0,d_0)=
+(
+R_i,\;
+K_{i,0},\;
+K_{i,1},\;
+R_i\oplus K_{i,0}\oplus K_{i,1}\oplus I_i
+)
+}
+
+Primeira aplicação BlaMka:
+
+(a_1,b_1,c_1,d_1)
+=
+Q(a_0,b_0,c_0,d_0).
+
+Depois reinjetamos entrada, chave e índice:
+
+A=a_1\oplus K_{i,1}
+
+B=b_1\oplus R_i
+
+C=c_1\oplus K_{i,0}
+
+D=d_1\oplus I_i.
+
+Segunda aplicação:
+
+(a_2,b_2,c_2,d_2)=Q(A,B,C,D).
+
+Finalmente reduzimos os 256 bits para 64 usando novamente apenas rotações provenientes do Argon2:
+
+\boxed{
+F_i(R_i,RK_i)
+=
+ROTR(a_2,32)
+\oplus
+ROTR(b_2,24)
+\oplus
+ROTR(c_2,16)
+\oplus
+ROTR(d_2,63)
+}
+
+Logo:
+
+\boxed{
+F_i:
+\{0,1\}^{64}\times\{0,1\}^{128}
+\rightarrow
+\{0,1\}^{64}
+}
+
+Essa composição específica de Q é custom da nossa cifra. BlaMka e suas rotações vêm do Argon2.
+
+⸻
+
+6. Rodada Feistel
+
+O bloco é:
+
+P=L_0\parallel R_0
+
+com:
+
+|L_0|=|R_0|=64.
+
+Cada rodada i:
+
+\boxed{
+L_{i+1}=R_i
+}
+
+e:
+
+\boxed{
+R_{i+1}
+=
+L_i\oplus F_i(R_i,RK_i)
+}
+
+ou numa equação só:
+
+\boxed{
+\Phi_i(L,R)
+=
+\left(
+R,\;
+L\oplus F_i(R,RK_i)
+\right)
+}
+
+para:
+
+i=0,\ldots,319.
+
+⸻
+
+7. As 320 rodadas
+
+Estado inicial:
+
+S_0=(L_0,R_0).
+
+Então:
+
+S_1=\Phi_0(S_0)
+
+S_2=\Phi_1(S_1)
+
+\vdots
+
+S_{320}=\Phi_{319}(S_{319}).
+
+Em composição:
+
+\boxed{
+E_{K,s}(P)
+=
+\Phi_{319}
+\circ
+\Phi_{318}
+\circ
+\cdots
+\circ
+\Phi_1
+\circ
+\Phi_0(P)
+}
+
+e:
+
+\boxed{
+C=L_{320}\parallel R_{320}.
+}
+
+⸻
+
+8. Inversa
+
+Se:
+
+(L',R')=\Phi_i(L,R)
+
+então:
+
+L'=R
+
+portanto:
+
+\boxed{R=L'}
+
+e:
+
+R'=L\oplus F_i(R,RK_i).
+
+Logo:
+
+\boxed{
+L=
+R'\oplus F_i(L',RK_i)
+}
+
+A rodada inversa é portanto:
+
+\boxed{
+\Phi_i^{-1}(L',R')
+=
+\left(
+R'\oplus F_i(L',RK_i),
+L'
+\right)
+}
+
+e a descriptografia inteira:
+
+\boxed{
+D_{K,s}(C)
+=
+\Phi_0^{-1}
+\circ\Phi_1^{-1}
+\circ\cdots\circ
+\Phi_{319}^{-1}(C)
+}
+
+na execução prática começando pela rodada 319 e descendo até 0.
+
+⸻
+
+Então agora a cadeia inteira está matematicamente fechada:
+
+\boxed{
+K
+\xrightarrow[\;1GiB,\;3,\;4\;]{Argon2id}
+K^\star
+\xrightarrow{\text{320 words}}
+W_i
+\xrightarrow{\text{AES-like expansion}}
+RK_i
+}
+
+e:
+
+\boxed{
+P
+\xrightarrow[\;320\times\;]{Feistel+BlaMka}
+C
+}
+
+Sem SubBytes, ShiftRows ou MixColumns na cifra em si. SubWord/RotWord/Rcon aparecem exclusivamente no key schedule, que era exatamente a separação que você tinha pedido.
+
+E agora F finalmente deixou de ser “alguma coisa baseada em BlaMka”: tem entrada, sequência de operações e saída determinadas. Isso já é específico o bastante para duas implementações independentes receberem os mesmos K,s,P e, salvo erro de implementação, produzirem o mesmo C. Continua sendo uma construção experimental, então “formalmente definida” não significa “criptograficamente segura”.

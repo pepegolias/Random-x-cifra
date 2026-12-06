@@ -1,0 +1,106 @@
+#include "hardware_counter.hpp"
+#include <openssl/sha.h>
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace cifra { namespace tpm { namespace {
+void require(bool ok) { if(!ok) throw std::runtime_error("TPM: contador indisponivel, nao provisionado ou resposta invalida"); }
+void put16(Packet& p,uint16_t x){p.push_back(x>>8);p.push_back(x);}
+void put32(Packet& p,uint32_t x){for(int i=3;i>=0;--i)p.push_back(x>>(8*i));}
+uint64_t get(const Packet& p,size_t pos,size_t n){require(n<=8&&pos<=p.size()&&n<=p.size()-pos);uint64_t x=0;for(size_t i=0;i<n;++i)x=(x<<8)|p[pos+i];return x;}
+Packet command(uint32_t code,uint32_t index,bool auth){
+    Packet p;put16(p,auth?0x8002:0x8001);put32(p,0);put32(p,code);
+    put32(p,index);
+    if(auth){put32(p,index);put32(p,9);put32(p,0x40000009);put16(p,0);p.push_back(0);put16(p,0);}
+    return p;
+}
+Packet exchange(Transport& io,Packet p,bool auth){
+    uint32_t size=p.size();for(int i=0;i<4;++i)p[2+i]=uint8_t(size>>(24-8*i));
+    Packet r=io.exchange(p);
+    require(r.size()>=10&&r.size()<=4096&&get(r,2,4)==r.size()&&get(r,6,4)==0);
+    require(get(r,0,2)==(auth?0x8002:0x8001));
+    if(!auth)return Packet(r.begin()+10,r.end());
+    uint32_t n=get(r,10,4);require(n<=4096&&r.size()==size_t(19)+n);
+    // Password-session response has empty nonce/HMAC and continueSession set.
+    require(get(r,14+n,2)==0&&r[16+n]==1&&get(r,17+n,2)==0);
+    return Packet(r.begin()+14,r.begin()+14+n);
+}
+void verify_public(Transport& io,const Config& c){
+    Packet r=exchange(io,command(0x169,c.index,false),false);
+    size_t n=get(r,0,2);require(n>=14&&n<=1024&&r.size()==2+n+2+34);
+    require(get(r,2,4)==c.index&&get(r,6,2)==0x000b);
+    uint32_t a=get(r,8,4);
+    // COUNTER, AUTHWRITE, AUTHREAD, WRITTEN; reject ORDERLY (RAM-backed).
+    require((a&0xf0)==0x10&&(a&0x00040004)==0x00040004&&(a&0x20000000)&&!(a&0x04000000));
+    size_t policy=get(r,12,2);require(n==14+policy&&get(r,14+policy,2)==8);
+    require(get(r,2+n,2)==34);
+    require(std::equal(c.name.begin(),c.name.end(),r.begin()+4+n));
+    std::array<uint8_t,34> computed{};computed[1]=0x0b;
+    require(SHA256(r.data()+2,n,computed.data()+2)!=nullptr);
+    require(computed==c.name);
+}
+uint64_t read_counter(Transport& io,const Config& c){
+    Packet p=command(0x14e,c.index,true);put16(p,8);put16(p,0);
+    Packet r=exchange(io,p,true);require(r.size()==10&&get(r,0,2)==8);return get(r,2,8);
+}
+int nibble(char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;}
+class Device final:public Transport {
+    int fd=-1;
+    std::chrono::steady_clock::time_point deadline;
+public:
+    Device():deadline(std::chrono::steady_clock::now()+std::chrono::seconds(5)){
+        fd=open("/dev/tpmrm0",O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+        if(fd<0&&errno==ENOENT)fd=open("/dev/tpm0",O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+        require(fd>=0);
+        struct stat st{};
+        if(fstat(fd,&st)||!S_ISCHR(st.st_mode)||flock(fd,LOCK_EX|LOCK_NB)){
+            close(fd);fd=-1;require(false);
+        }
+    }
+    ~Device(){if(fd>=0)close(fd);}
+    Packet exchange(const Packet& p) override {
+        require(std::chrono::steady_clock::now()<deadline);
+        // Never retry an ambiguous increment: it may have already committed.
+        ssize_t n=write(fd,p.data(),p.size());require(n==ssize_t(p.size()));
+        for(;;){
+            auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
+            require(ms>0);pollfd f{fd,POLLIN,0};int rc=poll(&f,1,int(ms));
+            if(rc<0&&errno==EINTR)continue;
+            require(rc>0&&(f.revents&POLLIN)&&!(f.revents&(POLLERR|POLLHUP|POLLNVAL)));
+            Packet r(4096);n=read(fd,r.data(),r.size());
+            if(n<0&&(errno==EAGAIN||errno==EINTR))continue;
+            require(n>0);r.resize(n);return r;
+        }
+    }
+};
+}
+Config parse_config(const char* index,const char* name){
+    require(index&&name&&std::strlen(index)==10&&index[0]=='0'&&(index[1]=='x'||index[1]=='X')&&std::strlen(name)==68);
+    Config c{};
+    for(size_t i=2;i<10;++i){int x=nibble(index[i]);require(x>=0);c.index=(c.index<<4)|x;}
+    require((c.index>>24)==1);
+    for(size_t i=0;i<34;++i){int a=nibble(name[2*i]),b=nibble(name[2*i+1]);require(a>=0&&b>=0);c.name[i]=uint8_t(a*16+b);}
+    require(c.name[0]==0&&c.name[1]==0x0b);return c;
+}
+uint64_t increment_checked(Transport& io,const Config& c){
+    verify_public(io,c);uint64_t before=read_counter(io,c);
+    require(before!=std::numeric_limits<uint64_t>::max());
+    require(exchange(io,command(0x134,c.index,true),true).empty());
+    uint64_t after=read_counter(io,c);require(after==before+1);
+    verify_public(io,c);return after;
+}
+Counter next_hardware_counter(){
+    Config c=parse_config(std::getenv("RXC_TPM_NV_INDEX"),std::getenv("RXC_TPM_NV_NAME"));
+    Device io;Counter out{c.name,increment_checked(io,c)};return out;
+}
+}}

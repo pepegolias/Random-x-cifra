@@ -1,0 +1,58 @@
+// Protocol fixtures only: no hardware claims and no production bypass.
+#include "hardware_counter.hpp"
+#include <openssl/sha.h>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+using namespace cifra::tpm;
+static unsigned checks=0;
+static void check(bool b){++checks;if(!b)throw std::runtime_error("test failed");}
+static void reject(const std::function<void()>& f){bool failed=false;try{f();}catch(const std::exception&){failed=true;}check(failed);}
+static Packet hex(const char* s){Packet p;while(*s){char b[3]={s[0],s[1],0};p.push_back(std::strtoul(b,nullptr,16));s+=2;}return p;}
+static void be(Packet& p,uint64_t v,unsigned n){for(int i=int(n)-1;i>=0;--i)p.push_back(v>>(i*8));}
+static Packet response(const Packet& p,bool session){Packet r;be(r,session?0x8002:0x8001,2);be(r,10+p.size()+(session?9:0),4);be(r,0,4);if(session)be(r,p.size(),4);r.insert(r.end(),p.begin(),p.end());if(session){auto a=hex("0000010000");r.insert(r.end(),a.begin(),a.end());}return r;}
+static Packet value(uint64_t v){Packet p;be(p,8,2);be(p,v,8);return response(p,true);}
+static Packet public_reply(Config& c,uint32_t attrs=0x20040014){
+    Packet pub;be(pub,c.index,4);be(pub,0xb,2);be(pub,attrs,4);be(pub,0,2);be(pub,8,2);
+    c.name[0]=0;c.name[1]=0xb;SHA256(pub.data(),pub.size(),c.name.data()+2);
+    Packet p;be(p,pub.size(),2);p.insert(p.end(),pub.begin(),pub.end());be(p,34,2);p.insert(p.end(),c.name.begin(),c.name.end());return response(p,false);
+}
+struct Script:Transport {
+    unsigned step=0;std::vector<Packet> replies;
+    Packet exchange(const Packet& command)override{
+        const char* expected[]={"80010000000e0000016901500016","8002000000230000014e01500016015000160000000940000009000000000000080000","80020000001f00000134015000160150001600000009400000090000000000","8002000000230000014e01500016015000160000000940000009000000000000080000","80010000000e0000016901500016"};
+        if(step>=replies.size()||step>=5||command!=hex(expected[step]))throw std::runtime_error("unexpected command");
+        return replies[step++];
+    }
+};
+static Script fixture(Config& c,uint64_t before=41,uint64_t after=42){Script s;auto pub=public_reply(c);s.replies={pub,value(before),response({},true),value(after),pub};return s;}
+int main(){try{
+    Config c{};c.index=0x01500016;Script s=fixture(c);check(increment_checked(s,c)==42&&s.step==5);
+    // Every truncated response and extra trailing byte must fail closed.
+    auto original=fixture(c);
+    for(size_t step=0;step<5;++step){
+        for(size_t n=0;n<original.replies[step].size();++n){auto broken=original;broken.replies[step].resize(n);reject([&](){increment_checked(broken,c);});}
+        auto broken=original;broken.replies[step].push_back(0);reject([&](){increment_checked(broken,c);});
+    }
+    for(auto attrs:{0x20040004u,0x24040014u,0x00040014u,0x20040010u,0x20000014u}){
+        Config bad=c;Script broken=original;broken.replies[0]=public_reply(bad,attrs);reject([&](){increment_checked(broken,bad);});
+    }
+    {auto broken=original;Config wrong=c;wrong.name[3]^=1;reject([&](){increment_checked(broken,wrong);});}
+    {auto broken=original;broken.replies[0][12]^=1;reject([&](){increment_checked(broken,c);});}
+    {auto broken=original;broken.replies[0][18]^=2;reject([&](){increment_checked(broken,c);});}
+    for(uint64_t after:{uint64_t(41),uint64_t(40),uint64_t(43)}){auto broken=fixture(c,41,after);reject([&](){increment_checked(broken,c);});}
+    {auto broken=fixture(c,std::numeric_limits<uint64_t>::max(),0);reject([&](){increment_checked(broken,c);});check(broken.step==2);}
+    {auto broken=original;broken.replies[2][9]=1;reject([&](){increment_checked(broken,c);});check(broken.step==3);}
+    {auto broken=original;broken.replies[2][16]=0;reject([&](){increment_checked(broken,c);});}
+    {auto broken=original;broken.replies[4].back()^=1;reject([&](){increment_checked(broken,c);});}
+    char name[69];for(size_t i=0;i<34;++i)std::snprintf(name+2*i,3,"%02x",c.name[i]);
+    check(parse_config("0x01500016",name).name==c.name);
+    for(const char* index:{"1","0x0150001g","0x81500016","0x015000160","-01500016"})reject([&](){parse_config(index,name);});
+    reject([&](){parse_config(nullptr,name);});reject([&](){parse_config("0x01500016","000b");});
+    unsetenv("RXC_TPM_NV_INDEX");unsetenv("RXC_TPM_NV_NAME");reject([](){next_hardware_counter();});
+    std::cout<<"PASS: "<<checks<<" protocol/configuration checks; synthetic TPM replies, no hardware validation\n";return 0;
+}catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<" after "<<checks<<" checks\n";return 1;}}

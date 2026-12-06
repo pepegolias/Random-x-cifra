@@ -1,0 +1,45 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+
+namespace rxplatform { class DmaWatch; }
+
+namespace rxargon {
+constexpr size_t POOL_BYTES = size_t(1048576)*1024;
+constexpr size_t OPERATION_BUDGET = size_t(2)*1024*1024*1024;
+// One pinned Argon2 matrix per admitted operation. The process queue and a
+// per-UID flock cover the entire operation, including its RandomX caches.
+class Operation {
+    std::unique_ptr<rxplatform::DmaWatch> monitor_;
+    std::mutex monitor_mutex_;
+    void* pool_ = nullptr;
+    int lock_ = -1;
+    bool owner_ = false, borrowed_ = false;
+public:
+    Operation();
+    ~Operation();
+    Operation(const Operation&) = delete;
+    Operation& operator=(const Operation&) = delete;
+    void* borrow(size_t bytes);
+    void give_back(void* p,size_t bytes) noexcept;
+    static Operation* current();
+    // Thread-safe checkpoint on the captured owner; worker TLS is deliberately
+    // not used to locate the operation. The owner outlives all joined workers.
+    void check_dma();
+    static void check_current_dma();
+};
+class Matrix {
+    Operation scope_;
+    void* p_;
+    size_t n_;
+public:
+    explicit Matrix(size_t n);
+    ~Matrix();
+    void* data() const { return p_; }
+};
+// Exposed to focused admission tests; no configurable production limits.
+bool within_budget(uint64_t physical,uint64_t available,uint64_t cap,
+                   uint64_t current,uint64_t memlock);
+}
