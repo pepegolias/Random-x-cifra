@@ -1,0 +1,193 @@
+#include "platform_dma.hpp"
+#include <algorithm>
+#include <cerrno>
+#include <dirent.h>
+#include <fcntl.h>
+#include <memory>
+#include <set>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace rxplatform {
+namespace {
+const char* const iommu_root = "/sys/kernel/iommu_groups";
+const char* const thunderbolt_root = "/sys/bus/thunderbolt/devices";
+bool digits(const std::string& s) {
+    if (s.empty() || s.size() > 20) return false;
+    for (char c : s) if (c < '0' || c > '9') return false;
+    return true;
+}
+bool component(const std::string& s) {
+    return !s.empty() && s.size() <= 255 && s != "." && s != ".." &&
+           s.find('/') == std::string::npos && s.find('\0') == std::string::npos;
+}
+bool domain_name(const std::string& s) {
+    return s.compare(0, 6, "domain") == 0 && digits(s.substr(6));
+}
+bool whitespace(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+std::string trim(std::string s) {
+    while (!s.empty() && whitespace(s.back())) s.pop_back();
+    std::size_t begin = 0;
+    while (begin < s.size() && whitespace(s[begin])) ++begin;
+    return s.substr(begin);
+}
+struct CloseDirectory {
+    void operator()(DIR* dir) const noexcept { if (dir) closedir(dir); }
+};
+class LinuxSysfs final : public SysfsView {
+public:
+    IoStatus list(const std::string& path, std::vector<std::string>& out) override {
+        out.clear();
+        DIR* dir;
+        do { dir = opendir(path.c_str()); } while (!dir && errno == EINTR);
+        if (!dir) return errno == ENOENT ? IoStatus::missing : IoStatus::error;
+        std::unique_ptr<DIR, CloseDirectory> directory(dir);
+        IoStatus result = IoStatus::ok;
+        for (;;) {
+            errno = 0;
+            dirent* item = readdir(directory.get());
+            if (!item) {
+                if (errno == EINTR) continue;
+                if (errno) result = IoStatus::error;
+                break;
+            }
+            std::string name(item->d_name);
+            if (name == "." || name == "..") continue;
+            if (!component(name) || out.size() == 65536) { result = IoStatus::error; break; }
+            out.push_back(name);
+        }
+        // Explicit close retains error reporting; RAII covers exceptions above.
+        // Do not retry a failed close or let the owner close the descriptor twice.
+        if (closedir(directory.release())) result = IoStatus::error;
+        return result;
+    }
+    IoStatus read(const std::string& path, std::string& out) override {
+        out.clear();
+        int fd;
+        do { fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW); } while (fd < 0 && errno == EINTR);
+        if (fd < 0) return errno == ENOENT ? IoStatus::missing : IoStatus::error;
+        struct stat st{};
+        IoStatus result = IoStatus::ok;
+        if (fstat(fd, &st) || !S_ISREG(st.st_mode)) result = IoStatus::error;
+        char bytes[65];
+        std::size_t used = 0;
+        while (result == IoStatus::ok) {
+            ssize_t n = ::read(fd, bytes + used, sizeof(bytes) - used);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) { result = IoStatus::error; break; }
+            if (!n) break;
+            used += std::size_t(n);
+            if (used == sizeof(bytes)) { result = IoStatus::error; break; }
+        }
+        // close(EINTR) is never retried: the descriptor may already be closed.
+        if (close(fd)) result = IoStatus::error;
+        if (result == IoStatus::ok) {
+            out.assign(bytes, used);
+            if (out.find('\0') != std::string::npos) return IoStatus::error;
+            out = trim(out);
+            if (out.empty()) return IoStatus::error;
+        }
+        return result;
+    }
+};
+}
+
+DmaSnapshot inspect_dma(SysfsView& view) {
+    DmaSnapshot snapshot;
+    std::vector<std::string> groups;
+    snapshot.iommu_status = view.list(iommu_root, groups);
+    if (snapshot.iommu_status == IoStatus::ok) {
+        std::set<std::string> seen;
+        for (const auto& name : groups) {
+            IommuGroup group;
+            group.name = name;
+            if (!digits(name) || !seen.insert(name).second) {
+                snapshot.iommu_status = IoStatus::error; break;
+            }
+            std::vector<std::string> devices;
+            const std::string root = std::string(iommu_root) + "/" + name;
+            group.devices_status = view.list(root + "/devices", devices);
+            if (group.devices_status == IoStatus::ok) {
+                std::set<std::string> unique;
+                for (const auto& device : devices)
+                    if (!component(device) || !unique.insert(device).second) group.devices_status = IoStatus::error;
+                group.devices = devices.size();
+            }
+            group.type_status = view.read(root + "/type", group.type);
+            snapshot.groups.push_back(group);
+        }
+    }
+    std::vector<std::string> entries;
+    snapshot.thunderbolt_status = view.list(thunderbolt_root, entries);
+    if (snapshot.thunderbolt_status == IoStatus::missing) {
+        std::vector<std::string> buses;
+        if (view.list("/sys/bus", buses) == IoStatus::ok &&
+            std::find(buses.begin(), buses.end(), "thunderbolt") == buses.end())
+            snapshot.thunderbolt_absence_confirmed = true;
+    } else if (snapshot.thunderbolt_status == IoStatus::ok) {
+        std::set<std::string> seen;
+        for (const auto& entry : entries) {
+            if (!component(entry) || !seen.insert(entry).second) {
+                snapshot.thunderbolt_status = IoStatus::error; break;
+            }
+            if (entry.compare(0, 6, "domain") == 0) {
+                ThunderboltDomain domain;
+                domain.name = entry;
+                if (!domain_name(entry)) {
+                    snapshot.thunderbolt_status = IoStatus::error; break;
+                }
+                domain.security_status = view.read(std::string(thunderbolt_root) + "/" + entry + "/security", domain.security);
+                snapshot.domains.push_back(domain);
+            } else ++snapshot.other_thunderbolt_devices;
+        }
+    }
+    return snapshot;
+}
+DmaSnapshot inspect_linux_dma() { LinuxSysfs view; return inspect_dma(view); }
+int evaluate_dma(const DmaSnapshot& snapshot) {
+    if (snapshot.iommu_status != IoStatus::ok) return iommu_unreadable;
+    std::size_t populated = 0;
+    std::set<std::string> groups;
+    for (const auto& group : snapshot.groups) {
+        if (!digits(group.name) || !groups.insert(group.name).second) return iommu_invalid;
+        if (group.devices_status != IoStatus::ok) return iommu_unreadable;
+        if (!group.devices) continue;
+        ++populated;
+        // A group alone does not distinguish translated from identity domains.
+        // Old kernels without the type attribute cannot satisfy this policy.
+        if (group.type_status != IoStatus::ok) return iommu_type_unverified;
+        if (group.type != "DMA" && group.type != "DMA-FQ" && group.type != "blocked") return iommu_passthrough;
+    }
+    if (!populated) return iommu_empty;
+    if (snapshot.thunderbolt_status == IoStatus::missing && snapshot.thunderbolt_absence_confirmed) return dma_ok;
+    if (snapshot.thunderbolt_status != IoStatus::ok) return thunderbolt_unreadable;
+    if (snapshot.domains.empty() && snapshot.other_thunderbolt_devices) return thunderbolt_invalid;
+    std::set<std::string> domains;
+    for (const auto& domain : snapshot.domains) {
+        if (!domain_name(domain.name) || !domains.insert(domain.name).second) return thunderbolt_invalid;
+        if (domain.security_status != IoStatus::ok) return thunderbolt_unreadable;
+        if (domain.security != "user" && domain.security != "secure") return thunderbolt_insecure;
+    }
+    return dma_ok;
+}
+}
+
+extern "C" int rx_dma_preflight(void) {
+    try { return rxplatform::evaluate_dma(rxplatform::inspect_linux_dma()); }
+    catch (...) { return rxplatform::observation_failure; }
+}
+extern "C" const char* rx_dma_error_message(int status) {
+    using namespace rxplatform;
+    switch (status) {
+        case dma_ok: return "Pre-condicoes DMA observaveis satisfeitas; isolamento fisico nao atestado";
+        case iommu_unreadable: return "Preflight DMA: grupos IOMMU inacessiveis";
+        case iommu_empty: return "Preflight DMA: nenhum grupo IOMMU com dispositivos";
+        case iommu_invalid: return "Preflight DMA: inventario IOMMU invalido";
+        case iommu_type_unverified: return "Preflight DMA: tipo de dominio IOMMU nao verificavel";
+        case iommu_passthrough: return "Preflight DMA: dominio IOMMU sem traducao/bloqueio confirmado";
+        case thunderbolt_unreadable: return "Preflight DMA: politica Thunderbolt nao verificavel";
+        case thunderbolt_invalid: return "Preflight DMA: inventario Thunderbolt invalido";
+        case thunderbolt_insecure: return "Preflight DMA: Thunderbolt requer user ou secure";
+        default: return "Preflight DMA: falha ao observar plataforma";
+    }
+}

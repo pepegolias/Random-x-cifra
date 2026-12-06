@@ -1,0 +1,27 @@
+# RandomX-Cifra — revisão isolada #34 / #38, 22/10/2026
+
+Leia primeiro REVIEW-34-38.md e reports/review-34-38/resultado.md.
+Este pacote contém alterações compiladas sobre o pacote recuperado 15.1.0.
+Não substitui nem confirma a candidata cumulativa 15.2.0 relatada anteriormente;
+a reconciliação com seus bytes e checkpoint permanece pendente.
+
+O texto abaixo documenta o pacote-base e seus resultados históricos, não os
+testes desta revisão. As equações adicionais estão em equacoes-cifra-review-34-38.md.
+
+## Documentação original do pacote-base 15.1.0, proposta #04
+
+Leia VALIDACAO.md, TPM-COUNTER.md e equacoes-cifra-v0.17.md.
+Backend Linux TPM2 NV integrado a geracao do salt. Novos salts/cifragens exigem
+indice previamente provisionado e RXC_TPM_NV_INDEX/RXC_TPM_NV_NAME configurados.
+O pacote nao provisiona ou reseta hardware automaticamente. Perfis com auth
+nao vazia nao sao suportados nesta candidata. O ambiente de destino precisa
+fornecer o TPM compativel e manter o controle administrativo da hierarquia.
+
+256 verificacoes direcionadas passaram, com fixtures TPM identificadas.
+Validacao fisica TPM, roundtrip integral e entre hosts permanecem pendentes.
+Formato RXCIFR15, memoria 1 GiB principal/256 MiB cache, quatro passes e demais
+protecoes preservados. Pacotes anteriores preservados; sem migracao automatica.
+
+Compile em source: make -f Makefile.cifra. Testes TPM de protocolo:
+make -f Makefile.cifra hardware-counter-test. Fontes completas, executavel,
+bibliotecas, equacoes, instalador e relatorios incluidos.

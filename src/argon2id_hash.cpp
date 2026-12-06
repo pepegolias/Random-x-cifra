@@ -1,0 +1,227 @@
+#include "argon2id_hash.hpp"
+#include "cpu_hardening.hpp"
+#include "argon2_core.h"
+#include "blake2/blake2.h"
+#include "secure_memory.hpp"
+#include "split_crypto.hpp"
+#include "memory_pool.hpp"
+#include "dma_watch.hpp"
+#include <cstring>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+extern "C" void rx_argon2id_fill_segment(const argon2_instance_t*,argon2_position_t);
+extern "C" void rx_argon2id_after_slice(const argon2_instance_t*,unsigned,unsigned);
+extern "C" void rxa2_fill_first_blocks(uint8_t*,const argon2_instance_t*);
+namespace rxargon {
+namespace { thread_local const BoundContext* bound=nullptr; }
+BoundContext::BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p,uint32_t cache_p)
+    :pepper(p),header(h),header_size(n),lanes(main_p),cache_lanes(cache_p){
+    if(bound||p.size()!=32||!h||!n||n>UINT32_MAX||lanes<1||lanes>64||cache_lanes!=lanes)throw std::invalid_argument("Contexto de seguranca invalido");
+    bound=this;
+}
+BoundContext::~BoundContext(){bound=nullptr;}
+const BoundContext* binding(){return bound;}
+uint32_t effective_lanes(){return bound?bound->lanes:LANES;}
+void initial_digest(uint8_t* out,const argon2_context& ctx,argon2_type type,const rxsecure::Split* split_secret){
+    if(type!=Argon2_id)throw std::invalid_argument("Motor exclusivo Argon2id");
+    if(!out||(!ctx.pwd&&ctx.pwdlen))throw std::invalid_argument("Entrada Argon2id invalida");
+    if(split_secret && ctx.secretlen)throw std::invalid_argument("Segredo Argon2id duplicado");
+    size_t qlen=split_secret?split_secret->size():ctx.secretlen;
+    if(qlen>UINT32_MAX-36 || (bound&&ctx.adlen &&
+       (ctx.ad!=bound->header||ctx.adlen!=bound->header_size)))throw std::invalid_argument("Contexto Argon2id duplicado/invalido");
+    rxsecure::SplitBlake h;
+    auto word=[&](uint32_t x){uint8_t b[4];for(unsigned i=0;i<4;++i)b[i]=uint8_t(x>>(8*i));h.update(b,4);};
+    for(uint32_t x:{ctx.lanes,ctx.outlen,ctx.m_cost,ctx.t_cost,ctx.version,uint32_t(type)})word(x);
+    rxsecure::SplitBlake password_hash;password_hash.update(ctx.pwd,ctx.pwdlen);
+    auto password_digest=password_hash.finish();
+    word(uint32_t(password_digest.size()));h.update(password_digest.data(),password_digest.size());
+    word(ctx.saltlen);h.update(ctx.salt,ctx.saltlen);
+    word(uint32_t(qlen+(bound?36:0)));
+    if(bound){h.update(bound->pepper,0,32);word(uint32_t(qlen));}
+    if(split_secret)h.update(*split_secret,0,qlen);else h.update(ctx.secret,qlen);
+    if(bound){word(uint32_t(bound->header_size));h.update(bound->header,bound->header_size);}
+    else {word(ctx.adlen);h.update(ctx.ad,ctx.adlen);}
+    auto digest=h.finish();std::copy(digest.begin(),digest.end(),out);
+}
+void initialize_bound(argon2_instance_t* instance,argon2_context* ctx){
+    require_hardened_cpu();
+    if(instance->type!=Argon2_id)throw std::invalid_argument("Motor exclusivo Argon2id");
+    rxsecure::Array<uint8_t,72> seed;
+    initial_digest(seed.data(),*ctx,instance->type);
+    instance->context_ptr=ctx;rxa2_fill_first_blocks(seed.data(),instance);
+}
+namespace {
+// One bridge per fill. Every observer access is serialized, and C workers see
+// only an integer cancellation result. The original exception is rethrown after
+// every started worker has joined and erased its protected stack.
+class FillCancellation {
+    std::mutex mutex_;
+    std::exception_ptr failure_;
+    Operation* operation_;
+    rxplatform::DmaWatch* local_;
+public:
+    FillCancellation(Operation* operation,rxplatform::DmaWatch* local)
+        :operation_(operation),local_(local){}
+    int check() noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if(failure_)return 1;
+            try {
+                if(local_)local_->check();else operation_->check_dma();
+            } catch(...) {failure_=std::current_exception();}
+            return failure_?1:0;
+        } catch(...) {rx_security_fatal("Falha de sincronizacao da interrupcao Argon2id");}
+        return 1;
+    }
+    void fail(std::exception_ptr error) noexcept {
+        try {std::lock_guard<std::mutex> lock(mutex_);if(!failure_)failure_=error;}
+        catch(...) {rx_security_fatal("Falha de sincronizacao da interrupcao Argon2id");}
+    }
+    void rethrow() {
+        std::exception_ptr error;
+        {std::lock_guard<std::mutex> lock(mutex_);error=failure_;}
+        if(error)std::rethrow_exception(error);
+    }
+    static int callback(void* self) noexcept {
+        return static_cast<FillCancellation*>(self)->check();
+    }
+};
+class FillCallbackScope {
+    argon2_instance_t& inst_;
+    int (*previous_)(void*);
+    void* context_;
+public:
+    FillCallbackScope(argon2_instance_t& inst,FillCancellation& cancel)
+        :inst_(inst),previous_(inst.cancel_check),context_(inst.cancel_context) {
+        inst_.cancel_check=FillCancellation::callback;inst_.cancel_context=&cancel;
+    }
+    ~FillCallbackScope(){inst_.cancel_check=previous_;inst_.cancel_context=context_;}
+};
+}
+void fill_parallel(argon2_instance_t& inst){
+    if(inst.type!=Argon2_id||!inst.memory||!inst.passes||!inst.lanes||inst.lanes>64||
+       uint64_t(inst.lane_length)!=uint64_t(4)*inst.segment_length||!inst.segment_length||
+       uint64_t(inst.lanes)*inst.lane_length!=inst.memory_blocks||
+       uint64_t(inst.memory_blocks)>std::numeric_limits<size_t>::max()/sizeof(block))
+        throw std::invalid_argument("Geometria Argon2id invalida");
+    const auto lanes=inst.lanes,passes=inst.passes;
+    const size_t matrix_bytes=size_t(inst.memory_blocks)*sizeof(block);
+    try {
+        std::unique_ptr<rxplatform::DmaWatch> local_monitor;
+        Operation* operation=Operation::current();
+        if(!operation)local_monitor.reset(new rxplatform::DmaWatch());
+        FillCancellation cancel(operation,local_monitor.get());
+        FillCallbackScope callbacks(inst,cancel);
+        cancel.check();cancel.rethrow();
+        const auto cpus=physical_cpus(lanes);
+        for(uint32_t pass=0;pass<passes;++pass) {
+            for(uint8_t slice=0;slice<4;++slice) {
+                cancel.check();cancel.rethrow();
+                std::vector<std::unique_ptr<rxsecure::Thread>> workers;
+                workers.reserve(lanes);
+                std::exception_ptr creation_failure;
+                try {
+                    for(uint32_t lane=0;lane<lanes;++lane) {
+                        argon2_position_t pos{pass,lane,slice,0};
+                        workers.emplace_back(new rxsecure::Thread([&inst,&cpus,&cancel,pos](){
+                            try {pin_current_thread(cpus[pos.lane]);rx_argon2id_fill_segment(&inst,pos);}
+                            catch(...) {cancel.fail(std::current_exception());throw;}
+                        }));
+                    }
+                } catch(...) {
+                    creation_failure=std::current_exception();cancel.fail(creation_failure);
+                }
+                // join() erases each worker's private stack before returning or
+                // rethrowing. Matrix erasure must wait for all started workers.
+                for(auto& t:workers) {
+                    try {t->join();}
+                    catch(...) {cancel.fail(std::current_exception());}
+                }
+                if(creation_failure)std::rethrow_exception(creation_failure);
+                cancel.rethrow();
+                rx_argon2id_after_slice(&inst,pass,slice);
+                cancel.check();cancel.rethrow();
+            }
+        }
+    } catch(...) {
+        rx_secure_wipe(inst.memory,matrix_bytes);
+        throw;
+    }
+}
+static void store64(uint8_t* p,uint64_t v){for(unsigned i=0;i<8;++i)p[i]=uint8_t(v>>(8*i));}
+void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
+             size_t salt_size, uint8_t* out, size_t out_size,
+             uint32_t memory, uint32_t passes, uint32_t lanes,
+             const uint8_t* secret, size_t secret_size,const rxsecure::Split* split_secret,
+             const uint8_t* ad,size_t ad_size) {
+    if ((!key && key_size) || !salt || !out || key_size>UINT32_MAX || salt_size<8 ||
+        (!secret && secret_size) || secret_size>UINT32_MAX ||
+        salt_size>UINT32_MAX || out_size<4 || out_size>UINT32_MAX ||
+        (!ad&&ad_size) || ad_size>UINT32_MAX ||
+        lanes<1 || lanes>64 || memory<65536 || memory>MEMORY_KIB || passes<4 ||
+        (bound && (memory!=MEMORY_KIB||passes!=PASSES||lanes!=bound->lanes||ad_size)))
+        throw std::invalid_argument("Parametros Argon2id invalidos");
+    rxsecure::require();
+    if(rx_secure_protect(const_cast<uint8_t*>(key),key_size)||
+       rx_secure_protect(const_cast<uint8_t*>(salt),salt_size)||
+       rx_secure_protect(const_cast<uint8_t*>(secret),secret_size)||
+       rx_secure_protect(out,out_size))
+        throw std::runtime_error("Protecao obrigatoria das entradas/saida Argon2id falhou");
+    physical_cpus(lanes); // Refuse a reader lacking the recorded number of cores before allocation.
+    const uint32_t blocks=(memory/(4*lanes))*(4*lanes);
+    if (uint64_t(blocks)*sizeof(block)>std::numeric_limits<size_t>::max())
+        throw std::invalid_argument("Memoria Argon2id excede a arquitetura");
+    Matrix mem(size_t(blocks)*sizeof(block));
+    argon2_context ctx{};
+    rxsecure::Guard context_guard(&ctx,sizeof(ctx));
+    ctx.out=out; ctx.outlen=uint32_t(out_size);
+    ctx.pwd=const_cast<uint8_t*>(key); ctx.pwdlen=uint32_t(key_size);
+    ctx.salt=const_cast<uint8_t*>(salt); ctx.saltlen=uint32_t(salt_size);
+    ctx.t_cost=passes; ctx.m_cost=memory; ctx.lanes=lanes; ctx.threads=lanes;
+    ctx.secret=const_cast<uint8_t*>(secret); ctx.secretlen=uint32_t(secret_size);
+    ctx.ad=const_cast<uint8_t*>(bound?bound->header:ad);
+    ctx.adlen=uint32_t(bound?bound->header_size:ad_size);
+    ctx.version=ARGON2_VERSION_13;
+    argon2_instance_t inst{};
+    inst.memory=static_cast<block*>(mem.data()); inst.version=ctx.version; inst.passes=passes;
+    inst.memory_blocks=blocks; inst.segment_length=blocks/(lanes*4);
+    inst.lane_length=inst.segment_length*4; inst.lanes=lanes;
+    inst.threads=lanes; inst.type=Argon2_id; inst.impl=rx_argon2id_fill_segment;
+    rxsecure::Array<uint8_t,72> seed;
+    initial_digest(seed.data(),ctx,Argon2_id,split_secret);
+    inst.context_ptr=&ctx;rxa2_fill_first_blocks(seed.data(),&inst);
+    fill_parallel(inst);
+    block last{};
+    rxsecure::Guard last_guard(&last,sizeof(last));
+    for(uint32_t lane=0;lane<lanes;++lane)
+        for(size_t i=0;i<128;++i) last.v[i]^=inst.memory[(lane+1)*inst.lane_length-1].v[i];
+    uint8_t bytes[1024];
+    rxsecure::Guard bytes_guard(bytes,sizeof(bytes));
+    for(size_t i=0;i<128;++i) store64(bytes+8*i,last.v[i]);
+    Operation::check_current_dma();
+    try {
+        blake2b_long(out,out_size,bytes,sizeof(bytes));
+        Operation::check_current_dma();
+    } catch(...) {
+        rx_secure_wipe(out,out_size);
+        throw;
+    }
+    // Cooperative checks cannot exclude an event after the last poll, nor
+    // cover publication or use by a caller after this derivation returns.
+}
+
+void hash(const char* domain,const void* input,size_t n,void* out,size_t len){
+    derive(static_cast<const uint8_t*>(input),n,reinterpret_cast<const uint8_t*>(domain),std::strlen(domain),static_cast<uint8_t*>(out),len);
+}
+void keyed_hash(const char* domain,const void* input,size_t n,const void* key,size_t keylen,void* out,size_t len){
+    derive(static_cast<const uint8_t*>(input),n,reinterpret_cast<const uint8_t*>(domain),std::strlen(domain),static_cast<uint8_t*>(out),len,MEMORY_KIB,PASSES,effective_lanes(),static_cast<const uint8_t*>(key),keylen);
+}
+void keyed_hash_split(const char* domain,const void* input,size_t n,const rxsecure::Split& key,void* out,size_t len){
+    derive(static_cast<const uint8_t*>(input),n,reinterpret_cast<const uint8_t*>(domain),std::strlen(domain),static_cast<uint8_t*>(out),len,MEMORY_KIB,PASSES,effective_lanes(),nullptr,0,&key);
+}
+}

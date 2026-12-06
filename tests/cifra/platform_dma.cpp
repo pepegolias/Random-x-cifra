@@ -1,0 +1,105 @@
+#include "platform_dma.hpp"
+#include <cstdio>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+using namespace rxplatform;
+static unsigned checks;
+static void check(bool ok,const char* what) {
+    if(!ok) throw std::runtime_error(what);
+    ++checks;
+}
+static DmaSnapshot good() {
+    DmaSnapshot s; s.iommu_status=IoStatus::ok;
+    IommuGroup g;g.name="17";g.type="DMA";g.devices=1;
+    g.devices_status=g.type_status=IoStatus::ok;s.groups.push_back(g);
+    s.thunderbolt_status=IoStatus::ok;return s;
+}
+static ThunderboltDomain domain(const char* security) {
+    ThunderboltDomain d;d.name="domain3";d.security=security;d.security_status=IoStatus::ok;return d;
+}
+struct Fixture final:SysfsView {
+    std::map<std::string,std::vector<std::string>> dirs;
+    std::map<std::string,std::string> files;
+    std::map<std::string,IoStatus> failures;
+    IoStatus list(const std::string& p,std::vector<std::string>& out) override {
+        out.clear();if(failures.count(p))return failures[p];
+        auto i=dirs.find(p);if(i==dirs.end())return IoStatus::missing;
+        out=i->second;return IoStatus::ok;
+    }
+    IoStatus read(const std::string& p,std::string& out) override {
+        out.clear();if(failures.count(p))return failures[p];
+        auto i=files.find(p);if(i==files.end())return IoStatus::missing;
+        out=i->second;return IoStatus::ok;
+    }
+};
+static Fixture valid_fixture() {
+    Fixture f;f.dirs["/sys/kernel/iommu_groups"]={"17"};
+    f.dirs["/sys/kernel/iommu_groups/17/devices"]={"0000:00:01.0"};
+    f.files["/sys/kernel/iommu_groups/17/type"]="DMA-FQ";
+    f.dirs["/sys/bus/thunderbolt/devices"]={"domain3","3-0"};
+    f.files["/sys/bus/thunderbolt/devices/domain3/security"]="secure";return f;
+}
+int main(int argc,char** argv) {
+    try {
+        if(argc==2 && std::string(argv[1])=="--probe") {
+            auto s=inspect_linux_dma();int status=evaluate_dma(s);
+            std::printf("LIVE status=%d groups=%zu domains=%zu: %s\n",status,s.groups.size(),s.domains.size(),rx_dma_error_message(status));
+            return status==dma_ok?0:77;
+        }
+        check(evaluate_dma(good())==dma_ok,"translated group need not be group0");
+        auto s=good();s.iommu_status=IoStatus::missing;check(evaluate_dma(s)==iommu_unreadable,"missing IOMMU");
+        s=good();s.iommu_status=IoStatus::error;check(evaluate_dma(s)==iommu_unreadable,"IOMMU permission error");
+        s=good();s.groups.clear();check(evaluate_dma(s)==iommu_empty,"empty IOMMU inventory");
+        s=good();s.groups[0].devices=0;check(evaluate_dma(s)==iommu_empty,"only unpopulated group");
+        for(const char* name:{"","../0","-1","1/2","999999999999999999999"}) {
+            s=good();s.groups[0].name=name;check(evaluate_dma(s)==iommu_invalid,"invalid group name");
+        }
+        s=good();s.groups.push_back(s.groups[0]);check(evaluate_dma(s)==iommu_invalid,"duplicate group");
+        s=good();s.groups[0].devices_status=IoStatus::error;check(evaluate_dma(s)==iommu_unreadable,"device enumeration failed");
+        for(auto io:{IoStatus::missing,IoStatus::error}) {
+            s=good();s.groups[0].type_status=io;check(evaluate_dma(s)==iommu_type_unverified,"missing/unreadable domain type");
+        }
+        for(const char* type:{"DMA","DMA-FQ","blocked"}) {
+            s=good();s.groups[0].type=type;check(evaluate_dma(s)==dma_ok,"explicit permitted domain type");
+        }
+        for(const char* type:{"identity","unmanaged","auto","dma","","DMA trailing"}) {
+            s=good();s.groups[0].type=type;check(evaluate_dma(s)==iommu_passthrough,"unverified domain refused");
+        }
+        s=good();auto bad=s.groups[0];bad.name="18";bad.type="identity";s.groups.push_back(bad);
+        check(evaluate_dma(s)==iommu_passthrough,"one good group cannot hide passthrough group");
+        s=good();s.thunderbolt_status=IoStatus::missing;check(evaluate_dma(s)==thunderbolt_unreadable,"unconfirmed Thunderbolt absence");
+        s.thunderbolt_absence_confirmed=true;check(evaluate_dma(s)==dma_ok,"confirmed absence in visible bus inventory");
+        s=good();s.thunderbolt_status=IoStatus::error;check(evaluate_dma(s)==thunderbolt_unreadable,"Thunderbolt read error");
+        s=good();s.other_thunderbolt_devices=1;check(evaluate_dma(s)==thunderbolt_invalid,"orphan Thunderbolt device");
+        for(const char* policy:{"user","secure"}) {
+            s=good();s.domains.push_back(domain(policy));check(evaluate_dma(s)==dma_ok,"SL1 or SL2 accepted");
+        }
+        for(const char* policy:{"none","dponly","usbonly","nopcie","","secure extra"}) {
+            s=good();s.domains.push_back(domain(policy));check(evaluate_dma(s)==thunderbolt_insecure,"other policy refused");
+        }
+        s=good();s.domains.push_back(domain("user"));s.domains[0].security_status=IoStatus::error;
+        check(evaluate_dma(s)==thunderbolt_unreadable,"security read failure");
+        s=good();s.domains.push_back(domain("user"));s.domains.push_back(s.domains[0]);
+        check(evaluate_dma(s)==thunderbolt_invalid,"duplicate Thunderbolt domain");
+        s=good();s.domains.push_back(domain("user"));s.domains[0].name="domain../0";
+        check(evaluate_dma(s)==thunderbolt_invalid,"invalid domain name");
+        auto f=valid_fixture();check(evaluate_dma(inspect_dma(f))==dma_ok,"fixed sysfs paths inspected");
+        f.files.erase("/sys/kernel/iommu_groups/17/type");check(evaluate_dma(inspect_dma(f))==iommu_type_unverified,"fixture type absent");
+        f=valid_fixture();f.failures["/sys/kernel/iommu_groups/17/devices"]=IoStatus::error;
+        check(evaluate_dma(inspect_dma(f))==iommu_unreadable,"fixture list failure");
+        f=valid_fixture();f.dirs["/sys/kernel/iommu_groups"]={"../escape"};
+        check(evaluate_dma(inspect_dma(f))==iommu_unreadable,"traversal rejected during inspection");
+        f=valid_fixture();f.dirs["/sys/bus/thunderbolt/devices"]={"domain3","domain3"};
+        check(evaluate_dma(inspect_dma(f))==thunderbolt_unreadable,"duplicate names rejected during inspection");
+        f=valid_fixture();f.dirs.erase("/sys/bus/thunderbolt/devices");f.dirs["/sys/bus"]={"pci","usb"};
+        check(evaluate_dma(inspect_dma(f))==dma_ok,"absence confirmed against bus inventory");
+        f.dirs["/sys/bus"].push_back("thunderbolt");
+        check(evaluate_dma(inspect_dma(f))==thunderbolt_unreadable,"missing devices under present bus refused");
+        f.failures["/sys/bus"]=IoStatus::error;
+        check(evaluate_dma(inspect_dma(f))==thunderbolt_unreadable,"failed absence check refused");
+        std::printf("PASS %u DMA precondition cases; fixtures do not attest hardware isolation\n",checks);
+        return 0;
+    }catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
+}
