@@ -64,3 +64,34 @@ cópias para buffers de bounce (incluindo SWIOTLB) antes de mapear.
 O custo criptográfico, o contador TPM2 e as proteções de CPU da aplicação
 não dependem desta opção experimental. Validação física e implantação
 continuam pendentes.
+
+## ARMv7/v8 com descritores curtos
+
+No Linux 6.12, o callback `arm_v7s_map_pages` aplica o veto também ao
+backend ARM de descritores curtos. Para uma requisição válida de endereço
+físico A, tamanho de página S e quantidade C, a condição anterior a qualquer
+escrita de descritor é `!rx_pool_denies_pages(A, S, C)`. O predicado e a
+regra de overflow são os mesmos da seção anterior. A interseção em qualquer
+página veta o lote inteiro, preserva o contador de bytes mapeados do chamador
+e devolve `-EPERM`. Os atributos de leitura e escrita seguem a mesma regra.
+
+O autoteste de tabelas ARMv7s usa uma reserva de boot alinhada e endereçável
+pela configuração de 32 bits. Para leitura e para escrita, solicita um lote
+de duas páginas cuja segunda página alcança a reserva, verifica o erro, o
+contador e as duas traduções. A mensagem `RX pool veto passed` identifica
+a execução desse cenário; a mera compilação do objeto não executa o autoteste.
+O patch adicional não oferece uma nova capacidade ao alocador de usuários.
+
+Validação de 9 de dezembro de 2026 em QEMU x86_64, com Linux 6.12 e
+o autoteste de tabelas ARMv7s habilitado:
+
+```sh
+python3 tools/testing/kunit/kunit.py run --arch=x86_64 \
+  --kunitconfig=/caminho/kunit.config \
+  --kernel_args=reserve_mem=1M:4096:rxcifra 'rx-iommu-pool*'
+```
+
+Os três casos KUnit passaram. O log de boot também registrou
+`arm-v7s io-pgtable: selftest: RX pool veto passed for read and write`.
+O teste cobre tabelas geradas pelo kernel emulado. A integração do alocador
+Argon2id e a validação com periféricos físicos continuam pendentes.
