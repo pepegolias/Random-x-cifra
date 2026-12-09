@@ -17,6 +17,7 @@ constexpr size_t record_size=cifra::IV_ASSIGNMENT_SIZE+4;
 int passed=0;
 bool inject_partial=false, partial_written=false, track_sync=false;
 unsigned sync_count=0, read_count=0;
+bool completed_append=false;
 size_t max_read=0;
 
 void require(bool ok,const char* what){if(!ok)throw std::runtime_error(what);}
@@ -130,6 +131,20 @@ void all_tests(const std::string& root,const cifra::IvAssignment& a){
     require(cifra::reserve_sequence(commit,a)==2,"committed cancelled IV was reused");
     success("post-commit cancellation consumes counter; next process cannot reuse it");
 
+    seed(commit,a,1);
+    completed_append=false;
+    track_sync=true;
+    sync_count=0;
+    must_throw([&](){
+        reserve(commit,a,[](){
+            if(completed_append)throw std::runtime_error("cancel immediately after append");
+        });
+    },"append cancellation not reported");
+    track_sync=false;
+    require(sync_count==2,"file and directory must be synchronized after a full append");
+    require(cifra::reserve_sequence(commit,a)==2,"fully appended reservation reused");
+    success("cancellation after final write preserves both sync operations");
+
     const auto partial=root+"/partial";seed(partial,a,1);
     inject_partial=true;partial_written=false;
     must_throw([&](){reserve(partial,a,[](){if(partial_written)throw std::runtime_error("cancel after short append");});},"partial append cancellation not observed");
@@ -191,7 +206,9 @@ ssize_t __wrap_pread(int fd,void* p,size_t n,off_t at){++read_count;max_read=std
 ssize_t __real_pwrite(int,const void*,size_t,off_t);
 ssize_t __wrap_pwrite(int fd,const void* p,size_t n,off_t at){
     if(inject_partial&&!partial_written){const auto result=__real_pwrite(fd,p,std::min(n,size_t(7)),at);if(result>0)partial_written=true;return result;}
-    return __real_pwrite(fd,p,n,at);
+    const auto result=__real_pwrite(fd,p,n,at);
+    if(result>0 && size_t(result)==n)completed_append=true;
+    return result;
 }
 int __real_fsync(int);
 int __wrap_fsync(int fd){const auto result=__real_fsync(fd);if(track_sync&&result==0)++sync_count;return result;}

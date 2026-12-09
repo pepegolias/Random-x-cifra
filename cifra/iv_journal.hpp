@@ -4,17 +4,37 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <cstring>
+#include <exception>
 #include <functional>
+#include <cstring>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace cifra {
+namespace iv_journal_detail {
+struct File {
+    int fd;
+    explicit File(int value) : fd(value) {}
+    ~File(){if(fd>=0)::close(fd);}
+    File(const File&)=delete;
+    File& operator=(const File&)=delete;
+};
+// Only for calls that do not transfer resource ownership. A newly opened fd
+// must enter an RAII owner before a callback can throw.
+template<class Check,class Call>
+auto observed(Check& check,Call call)->decltype(call()) {
+    check();
+    auto result=call();const int saved=errno;
+    check();errno=saved;
+    return result;
+}
+}
+
 using JournalCheck = std::function<void()>;
 // A committed reservation is never rolled back on observer failure. The CLI
 // passes its DMA/cancellation observer; older library callers remain supported.
@@ -27,71 +47,90 @@ inline uint32_t reserve_sequence(const std::string& path,const IvAssignment& ass
         if(std::chrono::steady_clock::now()>=deadline)
             throw std::runtime_error("Tempo limite no estado dos IVs; preserve o diario");
     };
+    using iv_journal_detail::File;
+    using iv_journal_detail::observed;
     check();
-    const Bytes identity=assignment.serialize();
+    const Bytes identity=assignment.serialize();check();
     if(path.empty())throw std::invalid_argument("Informe o arquivo de estado dos IVs");
     const uint8_t magic[]={'R','X','I','V','L','G','1','1'};
-    int raw=::open(path.c_str(),O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
-    if(raw<0&&errno==ENOENT){
-        // Publish only a complete header, so simultaneous first users cannot
-        // observe a zero-length journal. Never replace an existing pathname.
-        check();
+    check();
+    File file(::open(path.c_str(),O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
+    int open_error=errno;check();
+    if(file.fd<0&&open_error==ENOENT){
+        // Publish only a complete header. Never replace an existing pathname.
         std::string pattern=path+".tmp.XXXXXX";
         std::vector<char> name(pattern.begin(),pattern.end());name.push_back(0);
-        int stage=::mkstemp(name.data());
-        if(stage<0)throw std::runtime_error("Falha ao preparar estado dos IVs");
-        try{
-            size_t done=0;
-            while(done<sizeof(magic)){check();ssize_t n=::write(stage,magic+done,sizeof(magic)-done);
-                if(n<0&&errno==EINTR)continue;
-                if(n<=0)throw std::runtime_error("Falha ao criar cabecalho dos IVs");done+=size_t(n);}
-            if(::fsync(stage))throw std::runtime_error("Falha ao sincronizar cabecalho dos IVs");
-            check();
-            if(::link(name.data(),path.c_str())&&errno!=EEXIST)throw std::runtime_error("Falha ao publicar estado dos IVs");
-            ::close(stage);stage=-1;::unlink(name.data());
-        }catch(...){if(stage>=0)::close(stage);::unlink(name.data());throw;}
-        raw=::open(path.c_str(),O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+        struct Temporary {
+            const char* path;bool created;
+            ~Temporary(){if(created)::unlink(path);}
+        } temporary{name.data(),false};
+        check();
+        File stage(::mkstemp(name.data()));
+        temporary.created=stage.fd>=0;
+        check();
+        if(stage.fd<0)throw std::runtime_error("Falha ao preparar estado dos IVs");
+        size_t done=0;
+        while(done<sizeof(magic)){
+            ssize_t n=observed(check,[&](){return ::write(stage.fd,magic+done,sizeof(magic)-done);});
+            if(n<0&&errno==EINTR)continue;
+            if(n<=0)throw std::runtime_error("Falha ao criar cabecalho dos IVs");
+            done+=size_t(n);
+        }
+        if(observed(check,[&](){return ::fsync(stage.fd);}))
+            throw std::runtime_error("Falha ao sincronizar cabecalho dos IVs");
+        if(observed(check,[&](){return ::link(name.data(),path.c_str());})&&errno!=EEXIST)
+            throw std::runtime_error("Falha ao publicar estado dos IVs");
+        check();
+        // Linux releases the descriptor even on close errors; do not retry it.
+        int owned=stage.fd;stage.fd=-1;
+        int closed=::close(owned);check();
+        if(closed)throw std::runtime_error("Falha ao fechar cabecalho dos IVs");
+        if(observed(check,[&](){return ::unlink(name.data());}))
+            throw std::runtime_error("Falha ao remover nome temporario dos IVs");
+        temporary.created=false;
+        check();
+        file.fd=::open(path.c_str(),O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+        check();
     }
-    if(raw<0)throw std::runtime_error("Nao foi possivel abrir o estado dos IVs");
-    struct File {int fd;~File(){::close(fd);}} file{raw};
-    check();
+    if(file.fd<0)throw std::runtime_error("Nao foi possivel abrir o estado dos IVs");
+    const int raw=file.fd;
     struct stat st{};
-    if(::fstat(raw,&st)||!S_ISREG(st.st_mode))
+    if(observed(check,[&](){return ::fstat(raw,&st);})||!S_ISREG(st.st_mode))
         throw std::runtime_error("Estado dos IVs deve ser arquivo regular");
     for(;;){
-        check();
-        if(::flock(raw,LOCK_EX|LOCK_NB)==0)break;
+        if(!observed(check,[&](){return ::flock(raw,LOCK_EX|LOCK_NB);}))break;
         const int error=errno;
-        if(error!=EINTR&&error!=EWOULDBLOCK&&error!=EAGAIN)
+        if(error==EINTR)continue;
+        if(error!=EWOULDBLOCK&&error!=EAGAIN)
             throw std::runtime_error("Falha ao bloquear estado dos IVs");
-        check();
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        // Recheck the cooperative deadline between lock attempts.
+        const struct timespec pause={0,50000000};
+        if(observed(check,[&](){return ::nanosleep(&pause,nullptr);})&&errno!=EINTR)
+            throw std::runtime_error("Falha ao aguardar estado dos IVs");
     }
-    check();
-    if(::fstat(raw,&st))throw std::runtime_error("Falha ao ler estado dos IVs");
+    if(observed(check,[&](){return ::fstat(raw,&st);}))
+        throw std::runtime_error("Falha ao ler estado dos IVs");
     auto write_at=[&](const uint8_t* data,size_t size,off_t at){
         size_t done=0;
         while(done<size){
             check();
-            const size_t chunk=std::min(size-done,size_t(65536));
-            ssize_t n=::pwrite(raw,data+done,chunk,at+off_t(done));
+            ssize_t n=::pwrite(raw,data+done,size-done,at+off_t(done));
             if(n<0&&errno==EINTR)continue;
             if(n<=0)throw std::runtime_error("Falha ao reservar IV; preserve o estado para diagnostico");
             done+=size_t(n);
         }
     };
-    constexpr size_t RECORD=IV_ASSIGNMENT_SIZE+4,LIMIT=64*1024*1024;
+    constexpr size_t RECORD=IV_ASSIGNMENT_SIZE+4,LIMIT=64*1024*1024,READ_CHUNK=64*1024;
     if(st.st_size<8||uint64_t(st.st_size)>LIMIT||(st.st_size-8)%RECORD)
         throw std::runtime_error("Estado dos IVs truncado ou invalido; nao reinicie os contadores");
-    Bytes data(size_t(st.st_size));size_t done=0;
+    check();Bytes data(size_t(st.st_size));check();size_t done=0;
     while(done<data.size()){
-        check();
-        const size_t chunk=std::min(data.size()-done,size_t(65536));
-        ssize_t n=::pread(raw,data.data()+done,chunk,off_t(done));
+        size_t count=std::min(READ_CHUNK,data.size()-done);
+        ssize_t n=observed(check,[&](){return ::pread(raw,data.data()+done,count,off_t(done));});
         if(n<0&&errno==EINTR)continue;
-        if(n<=0)throw std::runtime_error("Falha ao ler estado dos IVs");done+=size_t(n);
+        if(n<=0)throw std::runtime_error("Falha ao ler estado dos IVs");
+        done+=size_t(n);
     }
-    check();
     if(!equal(data.data(),magic,8))throw std::runtime_error("Formato do estado dos IVs invalido");
     uint64_t next=0;
     for(size_t pos=8;pos<data.size();pos+=RECORD){
@@ -103,19 +142,34 @@ inline uint32_t reserve_sequence(const std::string& path,const IvAssignment& ass
         if(uint64_t(used)!=next)throw std::runtime_error("Sequencia de IVs adulterada; nao reutilize este estado");
         next=uint64_t(used)+1;
     }
+    check();
     if(next>UINT32_MAX)throw std::runtime_error("Contador diario esgotado; atribua um novo IV central");
     if(data.size()+RECORD>LIMIT)throw std::runtime_error("Estado dos IVs atingiu o limite; arquive e renove a raiz diaria");
     Bytes record=identity;for(unsigned i=0;i<4;++i)record.push_back(uint8_t(next>>(8*i)));
-    write_at(record.data(),record.size(),st.st_size);
-    // Commit a complete append before the next cancellation check. Never
-    // truncate on errors: a partial append poisons the journal, fail closed.
-    if(::fsync(raw))throw std::runtime_error("Reserva do IV nao sincronizada; nenhuma criptografia iniciada");
+    // Cancellation after append may burn a sequence. Never roll it back:
+    // durable reservations must not become reusable after an interrupted seal.
     auto slash=path.find_last_of('/');
     std::string directory=slash==std::string::npos?".":slash==0?"/":path.substr(0,slash);
-    int dfd=::open(directory.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-    if(dfd<0)throw std::runtime_error("Falha ao abrir diretorio do estado dos IVs");
-    File dir{dfd};if(::fsync(dfd))throw std::runtime_error("Falha ao sincronizar diretorio dos IVs");
-    check();
+    check();File dir(::open(directory.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC));check();
+    if(dir.fd<0)throw std::runtime_error("Falha ao abrir diretorio do estado dos IVs");
+    write_at(record.data(),record.size(),st.st_size);
+    // If cancellation follows a complete append, synchronize both objects
+    // before reporting it. A partial append remains detectable on reopen.
+    std::exception_ptr cancelled;
+    const auto observe_commit = [&](){
+        try { check(); }
+        catch (...) {
+            if (!cancelled) cancelled = std::current_exception();
+        }
+    };
+    observe_commit();
+    if (::fsync(raw))
+        throw std::runtime_error("Reserva do IV nao sincronizada; nenhuma criptografia iniciada");
+    observe_commit();
+    if (::fsync(dir.fd))
+        throw std::runtime_error("Falha ao sincronizar diretorio dos IVs");
+    observe_commit();
+    if (cancelled) std::rethrow_exception(cancelled);
     return uint32_t(next);
 }
 }

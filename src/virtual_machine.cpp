@@ -69,7 +69,11 @@ void randomx_vm::invalidate() noexcept {
 	rx_secure_wipe(&datasetOffset, sizeof(datasetOffset));
 	cachePtr = nullptr;
 	if (!cacheKey.empty()) rx_secure_wipe(&cacheKey[0], cacheKey.size());
-	cacheKey.clear();
+	// clear() retains capacity and cannot retire an older, longer generation.
+	// The protected allocator wipes the full mapping on destruction; the
+	// explicit wipe also covers inline (short-string) storage before the swap.
+	rxsecure::String discarded;
+	cacheKey.swap(discarded);
 }
 
 void randomx_vm::resetRoundingMode() {

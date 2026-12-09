@@ -470,6 +470,16 @@ extern "C" {
 			throw std::invalid_argument("Invalid VM cache assignment");
 		guardedVmCall(machine, nullptr, 0, [&]() {
 			if (machine->cacheKey != cache->cacheKey || machine->getMemory() != cache->memory) {
+				// basic_string assignment can retain the suffix of a longer key.
+				// Erase the live value and retire its entire allocation BEFORE
+				// publishing another generation. Swap only with an empty string:
+				// swapping two short keys can leave key bytes beyond the new size.
+				{
+					rxsecure::String discarded;
+					if (!machine->cacheKey.empty())
+						rx_secure_wipe(&machine->cacheKey[0], machine->cacheKey.size());
+					machine->cacheKey.swap(discarded);
+				}
 				machine->setCache(cache);
 				machine->cacheKey = cache->cacheKey;
 			}
