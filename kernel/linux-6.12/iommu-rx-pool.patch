@@ -370,3 +370,56 @@
  }
  
  /**
+--- a/drivers/iommu/io-pgtable-arm-v7s.c
++++ b/drivers/iommu/io-pgtable-arm-v7s.c
+@@ -26,6 +26,7 @@
+ #include <linux/gfp.h>
+ #include <linux/io-pgtable.h>
+ #include <linux/iommu.h>
++#include <linux/iommu-rx-pool.h>
+ #include <linux/kernel.h>
+ #include <linux/kmemleak.h>
+ #include <linux/sizes.h>
+@@ -554,6 +555,10 @@
+ 
+ 	if (!(prot & (IOMMU_READ | IOMMU_WRITE)))
+ 		return -EINVAL;
++
++	/* Validate the entire request before installing its first descriptor. */
++	if (rx_pool_denies_pages(paddr, pgsize, pgcount))
++		return -EPERM;
+ 
+ 	while (pgcount--) {
+ 		ret = __arm_v7s_map(data, iova, paddr, pgsize, prot, 1, data->pgd,
+@@ -963,6 +968,31 @@
+ 	if (ops->iova_to_phys(ops, SZ_2G + 42))
+ 		return __FAIL(ops);
+ 
++#ifdef CONFIG_IOMMU_RX_POOL
++	{
++		phys_addr_t pool, len;
++		const size_t granule = SZ_4K;
++		const unsigned long probe = SZ_2G;
++		int perms[] = { IOMMU_READ, IOMMU_WRITE };
++		size_t n;
++
++		if (reserve_mem_find_by_name("rxcifra", &pool, &len) &&
++		    pool >= granule && pool <= U32_MAX - (granule - 1) &&
++		    IS_ALIGNED(pool, granule) && len >= granule) {
++			for (n = 0; n < ARRAY_SIZE(perms); n++) {
++				mapped = 0;
++				if (ops->map_pages(ops, probe, pool - granule,
++						   granule, 2, perms[n], GFP_KERNEL,
++						   &mapped) != -EPERM || mapped ||
++				    ops->iova_to_phys(ops, probe + 1) ||
++				    ops->iova_to_phys(ops, probe + granule + 1))
++					return __FAIL(ops);
++			}
++			pr_info("selftest: RX pool veto passed for read and write\n");
++		}
++	}
++#endif
++
+ 	/*
+ 	 * Distinct mappings of different granule sizes.
+ 	 */
