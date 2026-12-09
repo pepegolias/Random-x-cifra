@@ -13,6 +13,8 @@ static void check(bool ok,const char* what) {
 static DmaSnapshot good() {
     DmaSnapshot s; s.iommu_status=IoStatus::ok;
     IommuGroup g;g.name="17";g.type="DMA";g.devices=1;
+    g.device_names={"0000:00:01.0"};
+    s.pci_status=IoStatus::ok;s.pci_devices=g.device_names;
     g.devices_status=g.type_status=IoStatus::ok;s.groups.push_back(g);
     s.thunderbolt_status=IoStatus::ok;return s;
 }
@@ -23,10 +25,14 @@ struct Fixture final:SysfsView {
     std::map<std::string,std::vector<std::string>> dirs;
     std::map<std::string,std::string> files;
     std::map<std::string,IoStatus> failures;
+    bool change_pci=false;unsigned pci_reads=0;
     IoStatus list(const std::string& p,std::vector<std::string>& out) override {
         out.clear();if(failures.count(p))return failures[p];
         auto i=dirs.find(p);if(i==dirs.end())return IoStatus::missing;
-        out=i->second;return IoStatus::ok;
+        out=i->second;
+        if(p=="/sys/bus/pci/devices" && ++pci_reads==2 && change_pci)
+            out.push_back("0000:00:02.0");
+        return IoStatus::ok;
     }
     IoStatus read(const std::string& p,std::string& out) override {
         out.clear();if(failures.count(p))return failures[p];
@@ -34,9 +40,28 @@ struct Fixture final:SysfsView {
         out=i->second;return IoStatus::ok;
     }
 };
+// A scripted second read models one sysfs observation changing in flight.
+struct ChangingView final : SysfsView {
+    Fixture base;
+    std::string target;
+    std::vector<std::string> names;
+    std::string value;
+    IoStatus second = IoStatus::ok;
+    unsigned visits = 0;
+    ChangingView(Fixture fixture, const std::string& path) : base(fixture), target(path) {}
+    IoStatus list(const std::string& p, std::vector<std::string>& out) override {
+        if (p == target && ++visits == 2) { out = names; return second; }
+        return base.list(p, out);
+    }
+    IoStatus read(const std::string& p, std::string& out) override {
+        if (p == target && ++visits == 2) { out = value; return second; }
+        return base.read(p, out);
+    }
+};
 static Fixture valid_fixture() {
     Fixture f;f.dirs["/sys/kernel/iommu_groups"]={"17"};
     f.dirs["/sys/kernel/iommu_groups/17/devices"]={"0000:00:01.0"};
+    f.dirs["/sys/bus/pci/devices"]={"0000:00:01.0"};
     f.files["/sys/kernel/iommu_groups/17/type"]="DMA-FQ";
     f.dirs["/sys/bus/thunderbolt/devices"]={"domain3","3-0"};
     f.files["/sys/bus/thunderbolt/devices/domain3/security"]="secure";return f;
@@ -52,7 +77,7 @@ int main(int argc,char** argv) {
         auto s=good();s.iommu_status=IoStatus::missing;check(evaluate_dma(s)==iommu_unreadable,"missing IOMMU");
         s=good();s.iommu_status=IoStatus::error;check(evaluate_dma(s)==iommu_unreadable,"IOMMU permission error");
         s=good();s.groups.clear();check(evaluate_dma(s)==iommu_empty,"empty IOMMU inventory");
-        s=good();s.groups[0].devices=0;check(evaluate_dma(s)==iommu_empty,"only unpopulated group");
+        s=good();s.groups[0].devices=0;s.groups[0].device_names.clear();check(evaluate_dma(s)==iommu_empty,"only unpopulated group");
         for(const char* name:{"","../0","-1","1/2","999999999999999999999"}) {
             s=good();s.groups[0].name=name;check(evaluate_dma(s)==iommu_invalid,"invalid group name");
         }
@@ -67,7 +92,7 @@ int main(int argc,char** argv) {
         for(const char* type:{"identity","unmanaged","auto","dma","","DMA trailing"}) {
             s=good();s.groups[0].type=type;check(evaluate_dma(s)==iommu_passthrough,"unverified domain refused");
         }
-        s=good();auto bad=s.groups[0];bad.name="18";bad.type="identity";s.groups.push_back(bad);
+        s=good();auto bad=s.groups[0];bad.name="18";bad.type="identity";bad.device_names={"0000:00:02.0"};s.groups.push_back(bad);
         check(evaluate_dma(s)==iommu_passthrough,"one good group cannot hide passthrough group");
         s=good();s.thunderbolt_status=IoStatus::missing;check(evaluate_dma(s)==thunderbolt_unreadable,"unconfirmed Thunderbolt absence");
         s.thunderbolt_absence_confirmed=true;check(evaluate_dma(s)==dma_ok,"confirmed absence in visible bus inventory");
@@ -99,6 +124,61 @@ int main(int argc,char** argv) {
         check(evaluate_dma(inspect_dma(f))==thunderbolt_unreadable,"missing devices under present bus refused");
         f.failures["/sys/bus"]=IoStatus::error;
         check(evaluate_dma(inspect_dma(f))==thunderbolt_unreadable,"failed absence check refused");
+        f=valid_fixture();f.dirs["/sys/bus/pci/devices"].push_back("0000:00:02.0");
+        check(evaluate_dma(inspect_dma(f))==pci_uncovered,"one translated device cannot hide an ungrouped PCI requester");
+        f.dirs["/sys/kernel/iommu_groups"].push_back("18");
+        f.dirs["/sys/kernel/iommu_groups/18/devices"]={"0000:00:02.0"};
+        f.files["/sys/kernel/iommu_groups/18/type"]="blocked";
+        check(evaluate_dma(inspect_dma(f))==dma_ok,"every visible PCI requester has an admitted group");
+        for(auto io:{IoStatus::missing,IoStatus::error}) {
+            f=valid_fixture();f.failures["/sys/bus/pci/devices"]=io;
+            check(evaluate_dma(inspect_dma(f))==pci_unreadable,"missing or denied PCI inventory refused");
+        }
+        f=valid_fixture();f.change_pci=true;
+        check(evaluate_dma(inspect_dma(f))==pci_unreadable,"PCI inventory changed during group inspection");
+        f=valid_fixture();f.dirs["/sys/bus/pci/devices"].push_back("0000:00:01.0");
+        check(evaluate_dma(inspect_dma(f))==pci_invalid,"duplicate PCI inventory entry refused");
+        f=valid_fixture();f.dirs["/sys/bus/pci/devices"]={"../escape"};
+        check(evaluate_dma(inspect_dma(f))==pci_invalid,"malformed PCI address refused");
+        f=valid_fixture();f.dirs["/sys/bus/pci/devices"].clear();
+        check(evaluate_dma(inspect_dma(f))==pci_invalid,"stale group member absent from PCI inventory refused");
+        f=valid_fixture();f.dirs["/sys/kernel/iommu_groups"].push_back("18");
+        f.dirs["/sys/kernel/iommu_groups/18/devices"]={"0000:00:01.0"};
+        f.files["/sys/kernel/iommu_groups/18/type"]="DMA";
+        check(evaluate_dma(inspect_dma(f))==iommu_invalid,"same requester cannot belong to two observed groups");
+        s=good();s.groups[0].devices=2;
+        check(evaluate_dma(s)==iommu_invalid,"member count must match actual inventory");
+        const std::string group_root = "/sys/kernel/iommu_groups";
+        const std::string tb_root = "/sys/bus/thunderbolt/devices";
+        ChangingView added_group(valid_fixture(), group_root);
+        added_group.names = {"17", "18"};
+        check(evaluate_dma(inspect_dma(added_group)) == iommu_unreadable, "group added between samples");
+        ChangingView moved(valid_fixture(), group_root + "/17/devices");
+        moved.names = {"0000:00:02.0"};
+        check(evaluate_dma(inspect_dma(moved)) == iommu_unreadable, "membership changed with stable count");
+        ChangingView identity(valid_fixture(), group_root + "/17/type");
+        identity.value = "identity";
+        check(evaluate_dma(inspect_dma(identity)) == iommu_type_unverified, "IOMMU changed after first type read");
+        ChangingView revoked(valid_fixture(), tb_root + "/domain3/security");
+        revoked.value = "none";
+        check(evaluate_dma(inspect_dma(revoked)) == thunderbolt_unreadable, "domain security changed between samples");
+        ChangingView lost(valid_fixture(), tb_root + "/domain3/security");
+        lost.second = IoStatus::error;
+        check(evaluate_dma(inspect_dma(lost)) == thunderbolt_unreadable, "second attribute read failed");
+        ChangingView reordered(valid_fixture(), tb_root);
+        reordered.names = {"3-0", "domain3"};
+        check(evaluate_dma(inspect_dma(reordered)) == dma_ok, "stable set with different directory order");
+        ChangingView replaced(valid_fixture(), tb_root);
+        replaced.names = {"domain3", "3-1"};
+        check(evaluate_dma(inspect_dma(replaced)) == thunderbolt_unreadable, "same count different TB entry");
+        auto absent = valid_fixture();
+        absent.dirs.erase(tb_root); absent.dirs["/sys/bus"] = {"pci", "usb"};
+        ChangingView appeared(absent, tb_root);
+        appeared.names = {"domain0"};
+        check(evaluate_dma(inspect_dma(appeared)) == thunderbolt_unreadable, "formerly missing bus appeared");
+        ChangingView bus_changed(absent, "/sys/bus");
+        bus_changed.names = {"pci", "usb", "thunderbolt"};
+        check(evaluate_dma(inspect_dma(bus_changed)) == thunderbolt_unreadable, "parent inventory gained bus");
         std::printf("PASS %u DMA precondition cases; fixtures do not attest hardware isolation\n",checks);
         return 0;
     }catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
