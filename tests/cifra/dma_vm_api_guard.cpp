@@ -80,8 +80,15 @@ Counts scenario(Api api,Fault selected,unsigned at){
             if(selected==Fault::run)require(runs==at,"no VM run after first run failure");
             const unsigned previous_hashes=hashes,previous_runs=runs;
             fault=Fault::none;bool rejected=false;
-            try{invoke(Api::hash,vm,output.data()+16);}catch(const std::exception&){rejected=true;}
+            // Api::first has no output and its scenario buffer has no room
+            // for a hash. Reuse probes must satisfy the hash API's size even
+            // when the invalid VM immediately rejects and wipes its output.
+            std::array<uint8_t,RANDOMX_HASH_SIZE+32> reuse_output;
+            reuse_output.fill(0xd7);
+            try{invoke(Api::hash,vm,reuse_output.data()+16);}catch(const std::exception&){rejected=true;}
             require(rejected&&hashes==previous_hashes&&runs==previous_runs,"invalid VM rejects hash reuse without crypto");
+            require(all(reuse_output.data(),16,0xd7)&&all(reuse_output.data()+16+RANDOMX_HASH_SIZE,16,0xd7),"reuse output sentinel boundaries preserved");
+            require(all(reuse_output.data()+16,RANDOMX_HASH_SIZE,0),"rejected hash reuse wipes correctly sized output");
             rejected=false;try{invoke(Api::first,vm,nullptr);}catch(const std::exception&){rejected=true;}
             require(rejected&&vm.clean(),"invalid VM rejects pipeline restart");
         }else{

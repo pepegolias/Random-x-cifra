@@ -228,7 +228,7 @@ static int run_main(int argc,char** argv){
     try{
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
-        if(command=="--version"){std::cout<<"RandomX-Cifra review38-policy-fork-20261126 (base 15.1.0; isolated recovery) / cifra v0.17 / RXCIFR15 / pepper e memoria protegida obrigatorios\n";return 0;}
+        if(command=="--version"){std::cout<<"RandomX-Cifra review38-dma-20261209 (R3 kernel provider pending) / cifra v0.17 / RXCIFR15 / pepper e memoria protegida obrigatorios\n";return 0;}
         if(command=="--security-check"){
             rxargon::Operation admission;
             struct Region {

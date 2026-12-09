@@ -12,6 +12,7 @@
 #include <memory>
 #include <stdexcept>
 #include <thread>
+#include <chrono>
 
 
 namespace cifra {
@@ -75,12 +76,49 @@ static uint8_t sbox(uint8_t x) {
     auto rot=[](uint8_t v,unsigned n){return uint8_t((v<<n)|(v>>(8-n)));};
     return uint8_t(r^rot(r,1)^rot(r,2)^rot(r,3)^rot(r,4)^0x63);
 }
+std::unique_lock<std::recursive_timed_mutex> Cipher::lock_dma() const {
+    std::unique_lock<std::recursive_timed_mutex> lock(dma_mutex_,std::defer_lock);
+    if(lock.try_lock())return lock;
+    // Contending callers retain caller-owned inputs while the owner works.
+    // Observe independently; never clear shares concurrently with their use.
+    try {
+        rxplatform::DmaWatch waiting;
+        do { waiting.check(); }
+        while(!lock.try_lock_for(std::chrono::milliseconds(50)));
+        waiting.check();
+    } catch (...) {
+        revoked_.store(true,std::memory_order_release);
+        // The owner may already be returning past its last checkpoint.
+        // Synchronize its completion before erasing and reporting failure.
+        if(!lock.owns_lock())lock.lock();
+        keys_.clear();masks_.clear();input_mask_.clear();
+        throw;
+    }
+    return lock;
+}
+void Cipher::check_dma() const {
+    try {
+        if(revoked_.load(std::memory_order_acquire))
+            throw std::runtime_error("Cipher revogado por evento DMA");
+        dma_watch_.check();
+        if(revoked_.load(std::memory_order_acquire))
+            throw std::runtime_error("Cipher revogado por evento DMA");
+    }
+    catch (...) {
+        revoked_.store(true,std::memory_order_release);
+        // A revoked but still-live Cipher must not retain derived shares.
+        keys_.clear();masks_.clear();input_mask_.clear();
+        throw;
+    }
+}
 Cipher::Cipher(const SecretKey& material) {
+    check_dma();
     if(material.size()!=1280)throw std::invalid_argument("DEK deve ter 1280 bytes");
     std::array<uint8_t,256> sb{};
     for(unsigned j=0;j<256;++j) sb[j]=sbox(uint8_t(j));
     uint8_t rc=1;
     for(uint32_t i=0;i<ROUNDS;++i) {
+        if(i%32==0)check_dma();
         rxsecure::Array<uint8_t,4> x{};
         // Wi is reconstructed and consumed entirely by the assembly kernel.
         uint32_t first=rx_split_schedule(material.share_a(i*4),material.share_b(i*4),sb.data(),rc,4*i+1);
@@ -100,6 +138,7 @@ Cipher::Cipher(const SecretKey& material) {
         wipe(x.data(),x.size());
     }
     for(uint32_t i=0;i<ROUNDS;++i){
+        if(i%32==0)check_dma();
         const char domain[]="RXC/ROUND/v15";
         Bytes prefix(domain,domain+sizeof(domain)-1);put32(prefix,i);
         rxsecure::Split input(prefix.size()+16);input.set(0,prefix.data(),prefix.size());
@@ -112,6 +151,7 @@ Cipher::Cipher(const SecretKey& material) {
     input.set(0,reinterpret_cast<const uint8_t*>(domain),sizeof(domain)-1);
     input.copy(sizeof(domain)-1,material,0,material.size());
     Bytes mask=rxsecure::split_blake_long(input,1024);input_mask_.capture(mask.data(),mask.size());
+    check_dma();
 }
 Cipher::~Cipher() = default;
 using Half=rxsecure::Array<uint8_t,512>;
@@ -124,35 +164,43 @@ static Half f(const Half& right,const rxsecure::Split& masks,size_t at){
     wipe(x.data(),x.size());wipe(g.data(),g.size());return out;
 }
 Block Cipher::encrypt(Block input) const {
+    auto lock=lock_dma();
+    check_dma();
     Half l,r;
     std::copy_n(input.begin(),512,l.begin());std::copy_n(input.begin()+512,512,r.begin());
     for(uint32_t i=0;i<ROUNDS;++i){
+        if(i%32==0)check_dma();
         Half next=f(r,masks_,i*1024);
         for(size_t j=0;j<512;++j)next[j]^=l[j];
         l=r;r=next;wipe(next.data(),next.size());
     }
     std::copy(l.begin(),l.end(),input.begin());std::copy(r.begin(),r.end(),input.begin()+512);
-    wipe(l.data(),l.size());wipe(r.data(),r.size());return input;
+    wipe(l.data(),l.size());wipe(r.data(),r.size());check_dma();return input;
 }
 Block Cipher::decrypt(Block input) const {
+    auto lock=lock_dma();
+    check_dma();
     Half l,r;
     std::copy_n(input.begin(),512,l.begin());std::copy_n(input.begin()+512,512,r.begin());
     for(uint32_t i=ROUNDS;i-->0;){
+        if(i%32==0)check_dma();
         Half next=f(l,masks_,i*1024);
         for(size_t j=0;j<512;++j)next[j]^=r[j];
         r=l;l=next;wipe(next.data(),next.size());
     }
     std::copy(l.begin(),l.end(),input.begin());std::copy(r.begin(),r.end(),input.begin()+512);
-    wipe(l.data(),l.size());wipe(r.data(),r.size());return input;
+    wipe(l.data(),l.size());wipe(r.data(),r.size());check_dma();return input;
 }
 Block Cipher::stream(const Block& counter) const {
+    auto lock=lock_dma();
+    check_dma();
     // Same R is used before P/Feistel and immediately after Feistel.
     Block r;
     input_mask_.xor_into(r.data(),counter.data(),0,r.size());
     Block z=permute1024(r);
     z=encrypt(z);
     for(size_t i=0;i<z.size();++i)z[i]^=r[i];
-    wipe(r.data(),r.size());return z;
+    wipe(r.data(),r.size());check_dma();return z;
 }
 
 bool valid_day(uint32_t day){
@@ -202,8 +250,11 @@ IV message_iv(const IvAssignment& a,uint32_t sequence){
 }
 Bytes ctr(const Cipher& cipher,const IV& iv,const Bytes& input){
     if(input.size()>MAX_PLAIN)throw std::invalid_argument("Limite CTR: 64 MiB");
+    auto lock=cipher.lock_dma();
+    cipher.check_dma();
     Bytes output(input.size());Block counter=iv;
     for(size_t offset=0;offset<input.size();offset+=counter.size()){
+        cipher.check_dma();
         // Increment the entire 8192-bit counter, preserving carries across bytes.
         // Reduction modulo 2^8192 is intentional; the 64 MiB limit prevents a
         // repeated counter within one file, including near the wrap boundary.
@@ -212,7 +263,7 @@ Bytes ctr(const Cipher& cipher,const IV& iv,const Bytes& input){
         for(size_t i=0;i<std::min(counter.size(),input.size()-offset);++i)output[offset+i]=input[offset+i]^stream[i];
         wipe(stream.data(),stream.size());
     }
-    return output;
+    cipher.check_dma();return output;
 }
 
 Bytes Envelope::base() const {
@@ -307,6 +358,7 @@ Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_
     e.ciphertext=aead_seal(keys.aead,e.challenge,aad,inner,e.aead_tag);keys.aead.clear();
     e.tag=authentication(e,keys.mac,target.value);
     wipe(e.salt.data(),e.salt.size());
+    admission.check_dma();
     secret_target=target.value;return e;
 }
 bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,Bytes& plain,const Access& access,bool portable){
@@ -332,6 +384,6 @@ bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,B
     keys.aead.clear();
     Cipher cipher(keys.dek);keys.dek.clear();BytesGuard recovered_guard;
     recovered_guard.value=ctr(cipher,e.iv,inner);
-    plain.swap(recovered_guard.value);return true;
+    admission.check_dma();plain.swap(recovered_guard.value);return true;
 }
 }

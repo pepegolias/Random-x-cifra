@@ -19,8 +19,8 @@ RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/s
 CIFRA_OBJ = $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
 .PHONY: all clean test security-test pepper-input-test offline-test hardening-test partition-test entropy-test network-test
 all: $(BUILD)/randomx-cifra $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-$(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+$(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
 security-test: $(BUILD)/security-v11-tests
 	$(BUILD)/security-v11-tests all
 	$(BUILD)/security-v11-tests pool
@@ -240,3 +240,51 @@ journal-dma-test: $(BUILD)/journal-dma-tests
 	$(BUILD)/journal-dma-tests
 	$(BUILD)/journal-dma-tests lock-timeout
 -include $(BUILD)/tests/cifra/journal_dma.d
+
+# Public VM key lifetime with real protected allocation/wipe/unmap. DMA events
+# and mlockall limit admission are substituted only in this test executable.
+VM_CACHE_KEY_SRC = tests/cifra/vm_cache_key_lifecycle.cpp src/randomx.cpp src/virtual_machine.cpp
+VM_CACHE_KEY_OBJ = $(BUILD)/src/secure_memory.o $(BUILD)/src/direct_syscalls.o $(BUILD)/src/direct_syscall_raw.o
+$(BUILD)/vm-cache-key-lifecycle-tests: $(VM_CACHE_KEY_SRC) $(VM_CACHE_KEY_OBJ) $(wildcard src/*.hpp src/*.h) Makefile.cifra
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections $(VM_CACHE_KEY_SRC) $(VM_CACHE_KEY_OBJ) $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_direct_munmap -Wl,--wrap=rx_secure_alloc -o $@
+.PHONY: vm-cache-key-lifecycle-test
+vm-cache-key-lifecycle-test: $(BUILD)/vm-cache-key-lifecycle-tests
+	$(BUILD)/vm-cache-key-lifecycle-tests
+
+# Existing public hash/pipeline fixture, now runnable through the Make targets.
+DMA_VM_API_SRC = tests/cifra/dma_vm_api_guard.cpp src/randomx.cpp src/virtual_machine.cpp
+$(BUILD)/dma-vm-api-guard-tests: $(DMA_VM_API_SRC) $(wildcard src/*.hpp src/*.h) Makefile.cifra
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections $(DMA_VM_API_SRC) $(LDFLAGS) -Wl,--gc-sections -o $@
+.PHONY: dma-vm-api-guard-test
+dma-vm-api-guard-test: $(BUILD)/dma-vm-api-guard-tests
+	$(BUILD)/dma-vm-api-guard-tests
+
+# Actual journals/locks; memory, observer and keyctl substitutions are fixture-only.
+$(BUILD)/iv-journal-dma-tests: tests/cifra/iv_journal_dma.cpp cifra/iv_journal.hpp cifra/cifra.cpp src/split_consume.S
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/cifra/iv_journal_dma.cpp cifra/cifra.cpp src/split_consume.S $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=flock -Wl,--wrap=nanosleep -Wl,--wrap=pread -Wl,--wrap=pwrite -Wl,--wrap=fsync -o $@
+$(BUILD)/security-lock-dma-tests: tests/cifra/security_lock_dma.cpp cifra/security.cpp cifra/security.hpp src/dma_watch.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/cifra/security_lock_dma.cpp $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=open -Wl,--wrap=flock -Wl,--wrap=nanosleep -Wl,--wrap=syscall -o $@
+.PHONY: iv-journal-dma-test security-lock-dma-test
+iv-journal-dma-test: $(BUILD)/iv-journal-dma-tests
+	$(BUILD)/iv-journal-dma-tests
+security-lock-dma-test: $(BUILD)/security-lock-dma-tests
+	$(BUILD)/security-lock-dma-tests
+
+# Actual Cipher/CTR/AEAD algorithms with test-only DMA and page-lock fixtures.
+DMA_CIPHER_GUARD_WRAPS = rx_direct_mlock rx_direct_mlockall rx_direct_munmap rx_secure_wipe
+$(BUILD)/dma-cipher-guard-tests: $(BUILD)/tests/cifra/dma_cipher_guard.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto $(foreach w,$(DMA_CIPHER_GUARD_WRAPS),-Wl,--wrap=$(w)) -o $@
+.PHONY: dma-cipher-guard-test
+dma-cipher-guard-test: $(BUILD)/dma-cipher-guard-tests
+	$(BUILD)/dma-cipher-guard-tests
+-include $(BUILD)/tests/cifra/dma_cipher_guard.d
+
+$(BUILD)/gate-dma-tests: $(BUILD)/tests/cifra/gate_dma.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=randomx_blake2b -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+.PHONY: gate-dma-test
+gate-dma-test: $(BUILD)/gate-dma-tests
+	$(BUILD)/gate-dma-tests

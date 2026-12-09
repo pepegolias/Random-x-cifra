@@ -5,9 +5,12 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <atomic>
+#include <mutex>
 #include "secure_memory.hpp"
 #include "split_crypto.hpp"
 #include "security.hpp"
+#include "dma_watch.hpp"
 
 namespace cifra {
 using Bytes = rxsecure::Bytes;
@@ -45,9 +48,15 @@ void argon2id(const uint8_t* key, size_t key_size, const uint8_t* salt,
              uint32_t lanes = LANES);
 
 class Cipher : public rxsecure::Object {
-    rxsecure::Split keys_{ROUNDS*16};
-    rxsecure::Split masks_{ROUNDS*1024};
-    rxsecure::Split input_mask_{1024};
+    mutable std::recursive_timed_mutex dma_mutex_;
+    mutable std::atomic<bool> revoked_{false};
+    mutable rxplatform::DmaWatch dma_watch_;
+    mutable rxsecure::Split keys_{ROUNDS*16};
+    mutable rxsecure::Split masks_{ROUNDS*1024};
+    mutable rxsecure::Split input_mask_{1024};
+    void check_dma() const;
+    std::unique_lock<std::recursive_timed_mutex> lock_dma() const;
+    friend Bytes ctr(const Cipher&,const IV&,const Bytes&);
 public:
     // Low-level permutation, not a file-decryption API. Requires post-RandomX M.
     explicit Cipher(const SecretKey& material);

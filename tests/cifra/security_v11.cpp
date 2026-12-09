@@ -26,7 +26,12 @@
 #include <unistd.h>
 extern "C" void rxa2_initial_hash(uint8_t*,argon2_context*,argon2_type);
 extern "C" void* __real_rx_secure_alloc(size_t);
-extern "C" int __real_getrlimit(__rlimit_resource_t,struct rlimit*);
+#ifdef __GLIBC__
+using FixtureRlimitResource = __rlimit_resource_t;
+#else
+using FixtureRlimitResource = int;
+#endif
+extern "C" int __real_getrlimit(FixtureRlimitResource,struct rlimit*);
 namespace {
 unsigned checks=0;
 int salt_rng_mode=0;unsigned salt_rng_calls=0;
@@ -284,7 +289,10 @@ extern "C" ssize_t __wrap_rx_direct_getrandom(void* p,size_t n,unsigned flags){
 }
 extern "C" int __wrap_rx_direct_mlock(const void*,size_t){return 0;}
 extern "C" int __wrap_rx_direct_mlockall(int){return 0;}
-extern "C" int __wrap_getrlimit(__rlimit_resource_t resource,struct rlimit* r){
+// This regression is a synthetic admission fixture. Real policy admission and
+// event failure paths have separate platform/monitor tests.
+extern "C" int __wrap_rx_dma_preflight(){return 0;}
+extern "C" int __wrap_getrlimit(FixtureRlimitResource resource,struct rlimit* r){
     int result=__real_getrlimit(resource,r);
     if(!result&&resource==RLIMIT_MEMLOCK&&allow_pool)r->rlim_cur=r->rlim_max=rxargon::OPERATION_BUDGET;
     return result;

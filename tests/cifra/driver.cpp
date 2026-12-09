@@ -100,7 +100,7 @@ int main(int argc,char** argv){try{
     }
     if(argc==4&&std::string(argv[1])=="reserve"){
         auto assignment=cifra::IvAssignment::parse(unhex(argv[3]));
-        std::cout<<cifra::reserve_sequence(argv[2],assignment)<<'\n';return 0;
+        std::cout<<cifra::reserve_sequence(argv[2],assignment,[](){})<<'\n';return 0;
     }
     if(argc==4&&std::string(argv[1])=="iv"){
         auto a=cifra::IvAssignment::parse(unhex(argv[2]));
