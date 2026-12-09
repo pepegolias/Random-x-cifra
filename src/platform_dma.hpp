@@ -12,6 +12,7 @@ struct IommuGroup {
     IoStatus devices_status = IoStatus::error;
     IoStatus type_status = IoStatus::error;
     std::size_t devices = 0;
+    std::vector<std::string> device_names;
 };
 struct ThunderboltDomain {
     std::string name, security;
@@ -19,6 +20,8 @@ struct ThunderboltDomain {
 };
 struct DmaSnapshot {
     IoStatus iommu_status = IoStatus::error;
+    IoStatus pci_status = IoStatus::error;
+    std::vector<std::string> pci_devices;
     IoStatus thunderbolt_status = IoStatus::error;
     bool thunderbolt_absence_confirmed = false;
     std::size_t other_thunderbolt_devices = 0;
@@ -35,7 +38,10 @@ enum DmaStatus {
     thunderbolt_unreadable = 6,
     thunderbolt_invalid = 7,
     thunderbolt_insecure = 8,
-    observation_failure = 9
+    observation_failure = 9,
+    pci_unreadable = 10,
+    pci_invalid = 11,
+    pci_uncovered = 12
 };
 /* Separates inspection from policy for fixture tests; production always creates
  * its own LinuxSysfs implementation with fixed paths in rx_dma_preflight(). */

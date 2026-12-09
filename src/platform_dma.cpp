@@ -11,6 +11,7 @@
 namespace rxplatform {
 namespace {
 const char* const iommu_root = "/sys/kernel/iommu_groups";
+const char* const pci_root = "/sys/bus/pci/devices";
 const char* const thunderbolt_root = "/sys/bus/thunderbolt/devices";
 bool digits(const std::string& s) {
     if (s.empty() || s.size() > 20) return false;
@@ -20,6 +21,20 @@ bool digits(const std::string& s) {
 bool component(const std::string& s) {
     return !s.empty() && s.size() <= 255 && s != "." && s != ".." &&
            s.find('/') == std::string::npos && s.find('\0') == std::string::npos;
+}
+bool pci_address(const std::string& s) {
+    // Linux domain:bus:slot.function, including extended PCI domain numbers.
+    if (s.size() < 12 || s.size() > 16) return false;
+    const std::size_t colon = s.size()-8;
+    if (s[colon] != ':' || s[colon+3] != ':' || s[colon+6] != '.' ||
+        s[colon+4] < '0' || s[colon+4] > '1' ||
+        s.back() < '0' || s.back() > '7') return false;
+    for (std::size_t i=0; i<s.size(); ++i) {
+        if (i==colon || i==colon+3 || i==colon+6) continue;
+        const char c=s[i];
+        if (!((c>='0' && c<='9') || (c>='a' && c<='f'))) return false;
+    }
+    return true;
 }
 bool domain_name(const std::string& s) {
     return s.compare(0, 6, "domain") == 0 && digits(s.substr(6));
@@ -90,10 +105,31 @@ public:
         return result;
     }
 };
+// Directory iteration order is unspecified. Keep duplicates in the comparison.
+bool same_entries(SysfsView& view, const std::string& path, std::vector<std::string> expected) {
+    std::vector<std::string> current;
+    if (view.list(path, current) != IoStatus::ok) return false;
+    std::sort(expected.begin(), expected.end());
+    std::sort(current.begin(), current.end());
+    return expected == current;
+}
+
+bool same_attribute(SysfsView& view, const std::string& path, const std::string& expected) {
+    std::string current;
+    return view.read(path, current) == IoStatus::ok && current == expected;
+}
+
+bool thunderbolt_bus_absent(SysfsView& view) {
+    std::vector<std::string> buses;
+    return view.list("/sys/bus", buses) == IoStatus::ok &&
+           std::find(buses.begin(), buses.end(), "thunderbolt") == buses.end();
+}
+
 }
 
 DmaSnapshot inspect_dma(SysfsView& view) {
     DmaSnapshot snapshot;
+    snapshot.pci_status = view.list(pci_root, snapshot.pci_devices);
     std::vector<std::string> groups;
     snapshot.iommu_status = view.list(iommu_root, groups);
     if (snapshot.iommu_status == IoStatus::ok) {
@@ -112,6 +148,7 @@ DmaSnapshot inspect_dma(SysfsView& view) {
                 for (const auto& device : devices)
                     if (!component(device) || !unique.insert(device).second) group.devices_status = IoStatus::error;
                 group.devices = devices.size();
+                group.device_names = devices;
             }
             group.type_status = view.read(root + "/type", group.type);
             snapshot.groups.push_back(group);
@@ -120,10 +157,7 @@ DmaSnapshot inspect_dma(SysfsView& view) {
     std::vector<std::string> entries;
     snapshot.thunderbolt_status = view.list(thunderbolt_root, entries);
     if (snapshot.thunderbolt_status == IoStatus::missing) {
-        std::vector<std::string> buses;
-        if (view.list("/sys/bus", buses) == IoStatus::ok &&
-            std::find(buses.begin(), buses.end(), "thunderbolt") == buses.end())
-            snapshot.thunderbolt_absence_confirmed = true;
+        snapshot.thunderbolt_absence_confirmed = thunderbolt_bus_absent(view);
     } else if (snapshot.thunderbolt_status == IoStatus::ok) {
         std::set<std::string> seen;
         for (const auto& entry : entries) {
@@ -141,6 +175,28 @@ DmaSnapshot inspect_dma(SysfsView& view) {
             } else ++snapshot.other_thunderbolt_devices;
         }
     }
+    // Avoid spending a second pass on an observation that already rejects admission.
+    if (evaluate_dma(snapshot) != dma_ok) return snapshot;
+    for (auto& group : snapshot.groups) {
+        const std::string root = std::string(iommu_root) + "/" + group.name;
+        if (!same_entries(view, root + "/devices", group.device_names))
+            group.devices_status = IoStatus::error;
+        if (group.devices && !same_attribute(view, root + "/type", group.type))
+            group.type_status = IoStatus::error;
+    }
+    if (!same_entries(view, iommu_root, groups)) snapshot.iommu_status = IoStatus::error;
+    for (auto& domain : snapshot.domains) {
+        const std::string path = std::string(thunderbolt_root) + "/" + domain.name + "/security";
+        if (!same_attribute(view, path, domain.security)) domain.security_status = IoStatus::error;
+    }
+    if (snapshot.thunderbolt_absence_confirmed) {
+        std::vector<std::string> unexpected;
+        snapshot.thunderbolt_absence_confirmed =
+            view.list(thunderbolt_root, unexpected) == IoStatus::missing && thunderbolt_bus_absent(view);
+    } else if (!same_entries(view, thunderbolt_root, entries)) {
+        snapshot.thunderbolt_status = IoStatus::error;
+    }
+    if (!same_entries(view, pci_root, snapshot.pci_devices)) snapshot.pci_status = IoStatus::error;
     return snapshot;
 }
 DmaSnapshot inspect_linux_dma() { LinuxSysfs view; return inspect_dma(view); }
@@ -148,9 +204,13 @@ int evaluate_dma(const DmaSnapshot& snapshot) {
     if (snapshot.iommu_status != IoStatus::ok) return iommu_unreadable;
     std::size_t populated = 0;
     std::set<std::string> groups;
+    std::set<std::string> covered;
     for (const auto& group : snapshot.groups) {
         if (!digits(group.name) || !groups.insert(group.name).second) return iommu_invalid;
         if (group.devices_status != IoStatus::ok) return iommu_unreadable;
+        if (group.devices != group.device_names.size()) return iommu_invalid;
+        for (const auto& name : group.device_names)
+            if (!component(name) || !covered.insert(name).second) return iommu_invalid;
         if (!group.devices) continue;
         ++populated;
         // A group alone does not distinguish translated from identity domains.
@@ -159,6 +219,15 @@ int evaluate_dma(const DmaSnapshot& snapshot) {
         if (group.type != "DMA" && group.type != "DMA-FQ" && group.type != "blocked") return iommu_passthrough;
     }
     if (!populated) return iommu_empty;
+    if (snapshot.pci_status != IoStatus::ok) return pci_unreadable;
+    std::set<std::string> pci;
+    for (const auto& device : snapshot.pci_devices) {
+        if (!pci_address(device) || !pci.insert(device).second) return pci_invalid;
+        if (!covered.count(device)) return pci_uncovered;
+    }
+    // Reject stale/inconsistent PCI group members as well as missing groups.
+    for (const auto& device : covered)
+        if (pci_address(device) && !pci.count(device)) return pci_invalid;
     if (snapshot.thunderbolt_status == IoStatus::missing && snapshot.thunderbolt_absence_confirmed) return dma_ok;
     if (snapshot.thunderbolt_status != IoStatus::ok) return thunderbolt_unreadable;
     if (snapshot.domains.empty() && snapshot.other_thunderbolt_devices) return thunderbolt_invalid;
@@ -188,6 +257,9 @@ extern "C" const char* rx_dma_error_message(int status) {
         case thunderbolt_unreadable: return "Preflight DMA: politica Thunderbolt nao verificavel";
         case thunderbolt_invalid: return "Preflight DMA: inventario Thunderbolt invalido";
         case thunderbolt_insecure: return "Preflight DMA: Thunderbolt requer user ou secure";
+        case pci_unreadable: return "Preflight DMA: inventario PCI inacessivel ou alterado durante observacao";
+        case pci_invalid: return "Preflight DMA: inventarios PCI/IOMMU inconsistentes";
+        case pci_uncovered: return "Preflight DMA: dispositivo PCI sem grupo IOMMU verificado";
         default: return "Preflight DMA: falha ao observar plataforma";
     }
 }

@@ -141,14 +141,40 @@ Nomes de domínio devem seguir o formato numérico `domainN`, sem duplicatas.
 Erro de acesso não é evidência de ausência. Um inventário legível totalmente
 vazio satisfaz o ramo correspondente; um inventário com outras entradas e
 nenhum domínio não o satisfaz. Não há comprovação da associação individual de
-cada dispositivo a um domínio. O retorno de sucesso é:
+cada dispositivo a um domínio.
+
+### 3.1. Cobertura PCI obrigatória (06/12/2026)
+
+A formulação anterior \(DMA\_OK=I\land B\) permitia que um grupo traduzido
+ocultasse outro dispositivo PCI sem grupo. Sejam \(P_0,P_1\) os inventários
+de /sys/bus/pci/devices antes e depois da inspeção e \(M_g\) os nomes dos
+dispositivos efetivamente lidos em cada grupo. Com \(PCI(M)\) denotando
+somente nomes canônicos domain:bus:slot.function, define-se:
 
 \[
-\operatorname{DMA\_OK}=I\land B.
+P=\operatorname{LegivelValidoUnico}(P_0,P_1)
+\land(P_0=P_1)
+\land\bigwedge_{g\in G}(|M_g|=N_g)
+\land\operatorname{Disjuntos}(M_g:g\in G)
+\land\left(P_0=PCI\left(\bigcup_{g\in G}M_g\right)\right).
+\]
+
+O retorno de sucesso passa a ser:
+
+\[
+\operatorname{DMA\_OK}=I\land B\land P.
 \]
 
 Falhas de observação, formatos inválidos e exceções retornam recusa. O código
 não escreve em sysfs nem modifica a configuração da plataforma.
+
+inspect_dma coleta nomes e observa o inventário duas vezes; evaluate_dma
+aplica a igualdade e recusa dispositivos sem cobertura, duplicatas, membros
+obsoletos e falhas de leitura. Não se excluem bridges por classe nem por
+bus-master temporariamente desativado: sem prova confiável de impossibilidade
+de DMA, a política recusa também esses dispositivos. Isso pode recusar hosts
+que antes eram admitidos. O predicado não cobre todos os buses não PCI,
+aliases de requester, SVA/PASID/ATS ou os PFNs do pool; não substitui R3.
 
 ## 4. Pontos de aplicação e alcance
 
@@ -160,7 +186,7 @@ de chave, e em `initCache`, antes de inicializar a matriz interna.
 
 Cada avaliação utiliza uma nova observação \(S(t)\), construída por leituras
 sequenciais e sem garantia de atomicidade. A proposição efetivamente
-verificada é \(I(S(t))\land B(S(t))\); ela não estabelece
+verificada é \(I(S(t))\land B(S(t))\land P(S(t))\); ela não estabelece
 \(\forall t'>t:\operatorname{DMAExcluido}(t')\). Hotplug, mudanças concorrentes
 e a correspondência entre domínios de I/O e páginas deste processo não são
 controlados por esse predicado. Nem a política Thunderbolt nem o tipo do grupo
@@ -172,3 +198,20 @@ DMA registrados validam comportamentos específicos das políticas e de suas
 entradas controladas; não constituem prova de isolamento físico, latência
 constante ou roundtrip integral. Demais resultados pertencem ao relatório
 final da execução.
+
+## Estabilidade da política observada (#38, 09/12/2026)
+
+Para cada observação inicial admitida, o preflight relê o conjunto PCI,
+os grupos IOMMU, os membros de cada grupo e o tipo de cada grupo populado.
+Relê também os nomes das entradas Thunderbolt e a política de cada domínio.
+Se a árvore Thunderbolt estava ausente, volta a verificar a ausência tanto
+do diretório de dispositivos quanto do barramento na listagem do pai.
+
+Seja A a primeira observação e B a releitura desses campos. A admissão
+exige I(A) ∧ B_TB(A) ∧ P(A) ∧ (campos(A) = campos(B)). Aqui B_TB é o
+predicado Thunderbolt; listas são comparadas como multiconjuntos de nomes,
+independentemente da ordem de readdir. Erros na releitura negam a admissão.
+Não há mudança na permutação, na inversa, no formato de arquivo ou nos custos
+da KDF. As amostras são sequenciais: uma alteração transitória revertida
+entre leituras pode escapar. O monitor de eventos continua necessário.
+A exclusão física das páginas da KDF continua sendo uma propriedade de R3.
