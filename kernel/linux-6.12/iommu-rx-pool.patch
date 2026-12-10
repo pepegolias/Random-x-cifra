@@ -1,6 +1,6 @@
 --- a/drivers/iommu/Kconfig
 +++ b/drivers/iommu/Kconfig
-@@ -22,6 +22,24 @@
+@@ -22,6 +22,27 @@
  	  system.
  
  if IOMMU_SUPPORT
@@ -12,13 +12,16 @@
 +	  If the kernel successfully reserves RAM named rxcifra via reserve_mem,
 +	  reject new mappings of that RAM through the common IOMMU map APIs.
 +	  This alone neither provides a protected userspace allocator nor covers
-+	  direct DMA, existing translations or backend-specific mapping paths.
++	  all direct DMA, existing translations or all backend-specific paths.
++	  The generic streaming DMA entries and SWIOTLB single-buffer entry
++	  also reject new requests covering this reservation.
 +
 +config IOMMU_RX_POOL_KUNIT_TEST
 +	bool "Test RandomX-Cifra reserved-memory mapping veto"
 +	depends on KUNIT && HAS_DMA
 +	select IOMMU_API
 +	select IOMMU_RX_POOL
++	select SWIOTLB if UML
 +	help
 +	  Exercise the shared mapping API against a counting backend and a
 +	  boot reservation. Intended for a software-only KUnit environment.
@@ -168,9 +171,11 @@
  		phys_addr_t s_phys = sg_phys(sg);
 --- /dev/null
 +++ b/drivers/iommu/rx-pool-test.c
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,148 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <kunit/test.h>
++#include <kunit/device.h>
++#include <linux/dma-mapping.h>
 +#include <linux/iommu.h>
 +#include <linux/iommu-rx-pool.h>
 +#include <linux/mm.h>
@@ -258,10 +263,55 @@
 +	KUNIT_EXPECT_TRUE(test, rx_pool_denies_pages(0, PAGE_SIZE, SIZE_MAX / PAGE_SIZE + 1));
 +}
 +
++static void rx_dma_entry_test(struct kunit *test)
++{
++	struct device *dev;
++	struct scatterlist sg[2];
++	struct sg_table table = { .sgl = sg, .orig_nents = 2 };
++	struct page *reserved, *outside;
++	phys_addr_t base, bytes;
++	dma_addr_t addr;
++	bool failed;
++
++	KUNIT_ASSERT_TRUE(test, reserve_mem_find_by_name("rxcifra", &base, &bytes));
++	KUNIT_ASSERT_GE(test, bytes, (phys_addr_t)PAGE_SIZE);
++	KUNIT_ASSERT_TRUE(test, pfn_valid(PHYS_PFN(base)));
++	KUNIT_EXPECT_TRUE(test, rx_pool_denies_offset(~(phys_addr_t)0, 1, 1));
++	KUNIT_EXPECT_FALSE(test, rx_pool_denies_offset(~(phys_addr_t)0, 1, 0));
++	dev = kunit_device_register(test, "rx-dma-entry");
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
++	dev->coherent_dma_mask = DMA_BIT_MASK(64);
++	dev->dma_mask = &dev->coherent_dma_mask;
++	reserved = pfn_to_page(PHYS_PFN(base));
++	outside = alloc_page(GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, outside);
++
++	KUNIT_EXPECT_EQ(test, dma_map_page(dev, reserved, 0, PAGE_SIZE, DMA_TO_DEVICE),
++			DMA_MAPPING_ERROR);
++	KUNIT_EXPECT_EQ(test, dma_map_page(dev, reserved, 1, 1, DMA_FROM_DEVICE),
++			DMA_MAPPING_ERROR);
++	KUNIT_EXPECT_EQ(test, dma_map_resource(dev, base, 1, DMA_BIDIRECTIONAL, 0),
++			DMA_MAPPING_ERROR);
++	sg_init_table(sg, 2);
++	sg_set_page(&sg[0], outside, PAGE_SIZE, 0);
++	sg_set_page(&sg[1], reserved, PAGE_SIZE, 0);
++	sg_dma_address(&sg[0]) = DMA_MAPPING_ERROR;
++	KUNIT_EXPECT_EQ(test, dma_map_sgtable(dev, &table, DMA_TO_DEVICE, 0), -EIO);
++	KUNIT_EXPECT_EQ(test, sg_dma_address(&sg[0]), DMA_MAPPING_ERROR);
++
++	addr = dma_map_page(dev, outside, 0, PAGE_SIZE, DMA_BIDIRECTIONAL);
++	failed = dma_mapping_error(dev, addr);
++	KUNIT_EXPECT_FALSE(test, failed);
++	if (!failed)
++		dma_unmap_page(dev, addr, PAGE_SIZE, DMA_BIDIRECTIONAL);
++	__free_page(outside);
++}
++
 +static struct kunit_case rx_pool_cases[] = {
 +	KUNIT_CASE(rx_range_test),
 +	KUNIT_CASE(rx_api_test),
 +	KUNIT_CASE(rx_backend_range_test),
++	KUNIT_CASE(rx_dma_entry_test),
 +	{}
 +};
 +static struct kunit_suite rx_pool_suite = {
@@ -272,7 +322,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/include/linux/iommu-rx-pool.h
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,46 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_IOMMU_RX_POOL_H
 +#define _LINUX_IOMMU_RX_POOL_H
@@ -295,9 +345,19 @@
 +}
 +
 +#ifdef CONFIG_IOMMU_RX_POOL
++bool rx_pool_active(void);
++bool rx_pool_denies_offset(phys_addr_t page, size_t offset, size_t bytes);
 +bool rx_pool_denies_map(phys_addr_t start, size_t bytes);
 +bool rx_pool_denies_pages(phys_addr_t start, size_t page_size, size_t count);
 +#else
++static inline bool rx_pool_active(void)
++{
++	return false;
++}
++static inline bool rx_pool_denies_offset(phys_addr_t page, size_t offset, size_t bytes)
++{
++	return false;
++}
 +static inline bool rx_pool_denies_map(phys_addr_t start, size_t bytes)
 +{
 +	return false;
@@ -308,6 +368,160 @@
 +	return false;
 +}
 +#endif
++#endif
+--- a/kernel/dma/mapping.c
++++ b/kernel/dma/mapping.c
+@@ -11,6 +11,7 @@
+ #include <linux/export.h>
+ #include <linux/gfp.h>
+ #include <linux/iommu-dma.h>
++#include <linux/iommu-rx-pool.h>
+ #include <linux/kmsan.h>
+ #include <linux/of_device.h>
+ #include <linux/slab.h>
+@@ -164,6 +165,9 @@
+ 	if (WARN_ON_ONCE(!dev->dma_mask))
+ 		return DMA_MAPPING_ERROR;
+ 
++	if (rx_pool_denies_offset(page_to_phys(page), offset, size))
++		return DMA_MAPPING_ERROR;
++
+ 	if (dma_map_direct(dev, ops) ||
+ 	    arch_dma_map_page_direct(dev, page_to_phys(page) + offset + size))
+ 		addr = dma_direct_map_page(dev, page, offset, size, dir, attrs);
+@@ -208,6 +212,18 @@
+ 
+ 	if (WARN_ON_ONCE(!dev->dma_mask))
+ 		return 0;
++
++	/* Reject the whole input before a backend can copy an earlier segment. */
++	if (rx_pool_active()) {
++		struct scatterlist *entry;
++		int i;
++
++		for_each_sg(sg, entry, nents, i) {
++			if (rx_pool_denies_offset(page_to_phys(sg_page(entry)),
++						 entry->offset, entry->length))
++				return -EIO;
++		}
++	}
+ 
+ 	if (dma_map_direct(dev, ops) ||
+ 	    arch_dma_map_sg_direct(dev, sg, nents))
+@@ -326,6 +342,9 @@
+ 	BUG_ON(!valid_dma_direction(dir));
+ 
+ 	if (WARN_ON_ONCE(!dev->dma_mask))
++		return DMA_MAPPING_ERROR;
++
++	if (rx_pool_denies_map(phys_addr, size))
+ 		return DMA_MAPPING_ERROR;
+ 
+ 	if (dma_map_direct(dev, ops))
+--- /dev/null
++++ b/kernel/dma/swiotlb-rx-test.c
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Included in swiotlb.c only for UML KUnit, to build an isolated test pool. */
++#include <kunit/device.h>
++#include <kunit/test.h>
++
++static void rx_bounce_entry_test(struct kunit *test)
++{
++	const size_t capacity = IO_TLB_SIZE * IO_TLB_SEGSIZE;
++	struct device *dev;
++	struct io_tlb_mem *mem, *saved_mem;
++	struct io_tlb_pool *pool;
++	phys_addr_t base, size, bounce;
++	void *storage;
++	u8 *control;
++
++	KUNIT_ASSERT_TRUE(test, reserve_mem_find_by_name("rxcifra", &base, &size));
++	KUNIT_ASSERT_GE(test, size, (phys_addr_t)1);
++	dev = kunit_device_register(test, "rx-bounce-entry");
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
++	mem = kunit_kzalloc(test, sizeof(*mem), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, mem);
++	pool = &mem->defpool;
++	pool->slots = kunit_kcalloc(test, IO_TLB_SEGSIZE, sizeof(*pool->slots), GFP_KERNEL);
++	pool->areas = kunit_kzalloc(test, sizeof(*pool->areas), GFP_KERNEL);
++	storage = kunit_kmalloc(test, capacity, GFP_KERNEL);
++	control = kunit_kmalloc(test, 1, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, pool->slots);
++	KUNIT_ASSERT_NOT_NULL(test, pool->areas);
++	KUNIT_ASSERT_NOT_NULL(test, storage);
++	KUNIT_ASSERT_NOT_NULL(test, control);
++#ifdef CONFIG_SWIOTLB_DYNAMIC
++	spin_lock_init(&mem->lock);
++	INIT_LIST_HEAD(&mem->pools);
++#endif
++	swiotlb_init_io_tlb_pool(pool, virt_to_phys(storage), IO_TLB_SEGSIZE, true, 1);
++	add_mem_pool(mem, pool);
++	saved_mem = dev->dma_io_tlb_mem;
++	dev->dma_io_tlb_mem = mem;
++	dev->coherent_dma_mask = DMA_BIT_MASK(64);
++	dev->dma_mask = &dev->coherent_dma_mask;
++
++	KUNIT_EXPECT_EQ(test, swiotlb_tbl_map_single(dev, base, 1, 0, DMA_TO_DEVICE, 0),
++			(phys_addr_t)DMA_MAPPING_ERROR);
++	KUNIT_EXPECT_EQ(test, swiotlb_tbl_map_single(dev, base, 1, 0, DMA_FROM_DEVICE, 0),
++			(phys_addr_t)DMA_MAPPING_ERROR);
++	KUNIT_EXPECT_EQ(test, mem_used(mem), 0UL);
++	KUNIT_EXPECT_PTR_EQ(test, memchr_inv(storage, 0, capacity), NULL);
++
++	*control = 0x59;
++	bounce = swiotlb_tbl_map_single(dev, virt_to_phys(control), 1, 0,
++					DMA_BIDIRECTIONAL, 0);
++	KUNIT_EXPECT_NE(test, bounce, (phys_addr_t)DMA_MAPPING_ERROR);
++	if (bounce != (phys_addr_t)DMA_MAPPING_ERROR) {
++		u8 *copy = phys_to_virt(bounce);
++
++		KUNIT_EXPECT_EQ(test, *copy, (u8)0x59);
++		*copy = 0x2a;
++		swiotlb_tbl_unmap_single(dev, bounce, 1, DMA_BIDIRECTIONAL, 0);
++		KUNIT_EXPECT_EQ(test, *control, (u8)0x2a);
++		KUNIT_EXPECT_EQ(test, mem_used(mem), 0UL);
++	}
++	dev->dma_io_tlb_mem = saved_mem;
++}
++
++static struct kunit_case rx_bounce_cases[] = {
++	KUNIT_CASE(rx_bounce_entry_test),
++	{}
++};
++static struct kunit_suite rx_bounce_suite = {
++	.name = "rx-iommu-pool-swiotlb",
++	.test_cases = rx_bounce_cases,
++};
++kunit_test_suite(rx_bounce_suite);
+--- a/kernel/dma/swiotlb.c
++++ b/kernel/dma/swiotlb.c
+@@ -31,6 +31,7 @@
+ #include <linux/highmem.h>
+ #include <linux/io.h>
+ #include <linux/iommu-helper.h>
++#include <linux/iommu-rx-pool.h>
+ #include <linux/init.h>
+ #include <linux/memblock.h>
+ #include <linux/mm.h>
+@@ -1379,6 +1380,10 @@
+ 	phys_addr_t tlb_addr;
+ 	unsigned short pad_slots;
+ 
++	/* The initial copy may expose the original bytes in every direction. */
++	if (rx_pool_denies_map(orig_addr, mapping_size))
++		return (phys_addr_t)DMA_MAPPING_ERROR;
++
+ 	if (!mem || !mem->nslabs) {
+ 		dev_warn_ratelimited(dev,
+ 			"Can not allocate SWIOTLB buffer earlier and can't now provide you with the DMA bounce buffer");
+@@ -1881,3 +1886,7 @@
+ 
+ RESERVEDMEM_OF_DECLARE(dma, "restricted-dma-pool", rmem_swiotlb_setup);
+ #endif /* CONFIG_DMA_RESTRICTED_POOL */
++
++#if defined(CONFIG_IOMMU_RX_POOL_KUNIT_TEST) && defined(CONFIG_UML)
++#include "swiotlb-rx-test.c"
 +#endif
 --- a/mm/memblock.c
 +++ b/mm/memblock.c
@@ -320,7 +534,7 @@
  
  #include <asm/sections.h>
  #include <linux/io.h>
-@@ -2264,6 +2266,35 @@
+@@ -2264,6 +2266,51 @@
  static struct reserve_mem_table reserved_mem_table[RESERVE_MEM_MAX_ENTRIES];
  static int reserved_mem_count;
  
@@ -330,6 +544,22 @@
 + */
 +static phys_addr_t rx_pool_start __ro_after_init;
 +static phys_addr_t rx_pool_bytes __ro_after_init;
++
++bool rx_pool_active(void)
++{
++	return rx_pool_bytes != 0;
++}
++
++bool rx_pool_denies_offset(phys_addr_t page, size_t offset, size_t bytes)
++{
++	phys_addr_t start;
++
++	if (!bytes || !rx_pool_active())
++		return false;
++	if (check_add_overflow(page, offset, &start))
++		return true;
++	return rx_pool_denies_map(start, bytes);
++}
 +
 +bool rx_pool_denies_map(phys_addr_t start, size_t bytes)
 +{
@@ -356,7 +586,7 @@
  /* Add wildcard region with a lookup name */
  static void __init reserved_mem_add(phys_addr_t start, phys_addr_t size,
  				   const char *name)
-@@ -2274,6 +2305,13 @@
+@@ -2274,6 +2321,13 @@
  	map->start = start;
  	map->size = size;
  	strscpy(map->name, name);

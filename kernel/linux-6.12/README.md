@@ -30,6 +30,18 @@ ficam fora dessa verificação. A mesma decisão por intervalo é aplicada nos
 callbacks Intel VT-d, AMD v1/v2 e ARM LPAE incluídos no patch. Outras rotas de
 backend precisam de auditoria individual.
 
+Na entrada de DMA por página, seja B o endereço físico da página e O o
+deslocamento em bytes. Se a reserva está ativa e N > 0, o veto ocorre também
+quando B + O não cabe em phys_addr_t. Caso contrário, aplica-se a regra acima
+a A = B + O. A entrada por recurso físico usa A diretamente. No caminho
+genérico de listas de páginas, todos os segmentos são verificados antes do
+primeiro despacho ao backend. O retorno preserva a convenção da API de DMA.
+
+Em swiotlb_tbl_map_single, a mesma regra sobre o endereço físico de origem
+e o número de bytes solicitados é avaliada antes de reservar slots e antes
+da cópia inicial para o buffer intermediário em qualquer direção. Ela se
+aplica a novas solicitações que passam por essas entradas.
+
 ## Reprodução em ambiente de desenvolvimento
 
 A revisão foi preparada sobre o tarball oficial `linux-6.12.tar.xz`,
@@ -49,8 +61,10 @@ python3 tools/testing/kunit/kunit.py run --arch=um \
 ```
 
 A compilação x86-64 de Intel/AMD e a compilação ARM LPAE via COMPILE_TEST
-verificam os objetos. A execução em UML exercita o núcleo comum e o predicado
-de backend. Ela não exercita os drivers com periféricos físicos.
+verificam os objetos. A suíte de UML inclui o núcleo comum, o predicado dos backends, as APIs
+de DMA e um pool SWIOTLB exclusivo do teste. O controle positivo usa uma
+origem fora da reserva, verifica a cópia de ida e de volta e a devolução do
+slot. A suíte usa dispositivos de teste em software.
 
 ## Dependências restantes de R3
 
@@ -59,8 +73,11 @@ Faltam um alocador e um lease de kernel que vinculem todos os bytes da KDF
 antes do reaproveitamento. Também ficam fora da cobertura mapas preexistentes,
 identidade e DMA direto, IOTLB/ATC, ATS/PASID/SVA, firmware e transições de
 hotplug/reset/suspensão. O agrupamento feito em `iommu_map_sg` não garante
-atomicidade em APIs que dividam a lista em chamadas independentes, nem evita
-cópias para buffers de bounce (incluindo SWIOTLB) antes de mapear.
+atomicidade em APIs que dividam a lista em chamadas independentes, nem cobre
+implementações privadas de bounce que ignorem as entradas verificadas. As
+entradas genéricas interceptam novas solicitações de DMA direto através da
+API. A capacidade física do dispositivo de acessar RAM por identidade,
+operações já em curso e traduções preexistentes permanecem fora do escopo.
 O custo criptográfico, o contador TPM2 e as proteções de CPU da aplicação
 não dependem desta opção experimental. Validação física e implantação
 continuam pendentes.

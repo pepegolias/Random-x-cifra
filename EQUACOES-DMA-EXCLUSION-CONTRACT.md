@@ -1,10 +1,31 @@
 # Contrato de exclusão DMA da proposta #38.R3
 
 Estado em 09/12/2026: o patch para Linux 6.12 veda novos mapeamentos da
-reserva física em caminhos identificados do IOMMU. A aplicação ainda aloca
+reserva física em caminhos identificados do IOMMU, da API de DMA e do
+SWIOTLB. A aplicação ainda aloca
 o pool da KDF por seu mecanismo anterior. A garantia global abaixo permanece
 pendente. O restante do contrato descreve o que um provedor completo precisa
 demonstrar antes de admitir a KDF.
+
+## Admissão de novas solicitações de DMA
+
+Seja R a reserva ativa. Para um pedido de N bytes com N > 0 e endereço
+físico inicial A, o veto ocorre quando o último byte é irrepresentável ou
+[A, A + N) intersecta R. As somas nesta notação são inteiras matemáticas.
+Em um pedido por página, A = B + O, onde B é o endereço físico da página e
+O é o deslocamento em bytes. Se B + O é irrepresentável, o pedido também é
+recusado. O veto por intervalo fica inativo sem reserva ou quando N = 0.
+
+No caminho comum de scatter/gather, o código aplica o predicado a cada
+segmento CPU da lista antes de encaminhar o primeiro. Na API por recurso,
+A é o endereço físico informado. Na entrada de buffer intermediário
+`swiotlb_tbl_map_single`, A e N descrevem a origem da transferência.
+O veto ocorre antes da reserva dos slots e da cópia inicial. O mesmo
+predicado vale nas duas direções. As APIs preservam suas convenções de erro.
+
+O detalhamento por função e os testes estão em `kernel/linux-6.12/README.md`
+e `kernel/linux-6.12/iommu-rx-pool.patch`. A propriedade global continua
+dependente da cobertura das rotas restantes e da integração do alocador.
 
 ## Predicado executado pelo backend ARMv7s
 
