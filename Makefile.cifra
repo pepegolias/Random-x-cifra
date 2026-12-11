@@ -20,7 +20,7 @@ CIFRA_OBJ = $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/salt.o $(BUILD)/cif
 .PHONY: all clean test security-test pepper-input-test offline-test hardening-test partition-test entropy-test network-test
 all: $(BUILD)/randomx-cifra $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 $(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=rx_dma_reservation_acquire -Wl,--wrap=rx_dma_reservation_release -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
 security-test: $(BUILD)/security-v11-tests
 	$(BUILD)/security-v11-tests all
 	$(BUILD)/security-v11-tests pool
@@ -114,7 +114,7 @@ $(BUILD)/page-policy-kernel-tests: $(BUILD)/tests/cifra/page_policy_kernel.o $(B
 $(BUILD)/platform-dma-tests: $(BUILD)/tests/cifra/platform_dma.o $(BUILD)/src/platform_dma.o
 	$(CXX) $^ $(LDFLAGS) -o $@
 $(BUILD)/dma-gate-tests: $(BUILD)/tests/cifra/dma_gate.o $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=rx_dma_preflight -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -o $@
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=rx_dma_preflight -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=rx_dma_reservation_acquire -o $@
 .PHONY: page-policy-test page-policy-kernel-test platform-dma-test
 page-policy-test: $(BUILD)/page-policy-tests
 	@set -e; for scenario in $(PAGE_POLICY_CASES); do $(BUILD)/page-policy-tests $$scenario; done
@@ -149,7 +149,7 @@ dma-watch-test: $(BUILD)/dma-watch-tests $(BUILD)/dma-watch-gate-tests
 -include $(BUILD)/tests/cifra/dma_watch.d $(BUILD)/tests/cifra/dma_watch_gate.d
 
 # Synthetic errno regression; wrappers are confined to this test target.
-DMA_WATCH_FLOCK_WRAPS = socket setsockopt bind recvmsg close open fstat flock rx_dma_preflight rx_dma_error_message rx_secure_alloc rx_secure_alloc_secret rx_secure_free rx_secure_wipe rx_secure_random rx_security_fatal rx_security_init rx_security_error
+DMA_WATCH_FLOCK_WRAPS = rx_dma_reservation_acquire rx_dma_reservation_release socket setsockopt bind recvmsg close open fstat flock rx_dma_preflight rx_dma_error_message rx_secure_alloc rx_secure_alloc_secret rx_secure_free rx_secure_wipe rx_secure_random rx_security_fatal rx_security_init rx_security_error
 $(BUILD)/dma-watch-flock-tests: tests/cifra/dma_watch_flock.cpp src/memory_pool.cpp src/dma_watch.cpp src/memory_pool.hpp src/dma_watch.hpp
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 -D_GNU_SOURCE -O2 -Wall -Wextra -pthread -Isrc -fstack-protector-strong -fcf-protection=full -fPIE -pie -Wl,-z,relro,-z,now $(filter %.cpp,$^) $(foreach w,$(DMA_WATCH_FLOCK_WRAPS),-Wl,--wrap=$(w)) -o $@
@@ -221,7 +221,7 @@ dma-interpreter-guard-test: $(BUILD)/dma-interpreter-guard-tests
 	$(BUILD)/dma-interpreter-guard-tests
 
 # Native secretmem + fault injection; no test substitutions in production.
-SECRET_MEMORY_WRAPS = rx_direct_memfd_secret rx_direct_ftruncate rx_direct_close rx_direct_mmap rx_direct_madvise rx_direct_munmap rx_direct_getrandom rx_direct_process_vm_readv rx_direct_mlockall explicit_bzero fopen
+SECRET_MEMORY_WRAPS = open fstat ioctl rx_direct_memfd_secret rx_direct_ftruncate rx_direct_close rx_direct_mmap rx_direct_madvise rx_direct_munmap rx_direct_getrandom rx_direct_process_vm_readv rx_direct_mlockall explicit_bzero fopen
 $(BUILD)/secret-memory-tests: $(BUILD)/tests/cifra/secret_memory.o $(BUILD)/src/secure_memory.o $(BUILD)/src/direct_syscalls.o $(BUILD)/src/direct_syscall_raw.o
 	$(CC) $^ $(LDFLAGS) $(foreach w,$(SECRET_MEMORY_WRAPS),-Wl,--wrap=$(w)) -o $@
 -include $(BUILD)/tests/cifra/secret_memory.d
@@ -288,3 +288,15 @@ $(BUILD)/gate-dma-tests: $(BUILD)/tests/cifra/gate_dma.o $(BUILD)/librandomx-cif
 .PHONY: gate-dma-test
 gate-dma-test: $(BUILD)/gate-dma-tests
 	$(BUILD)/gate-dma-tests
+
+# Small synthetic loan test; does not allocate the production pool.
+$(BUILD)/pool-loan-tests: $(BUILD)/tests/cifra/pool_loan.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=rx_secure_wipe -o $@
+.PHONY: pool-loan-test
+pool-loan-test: $(BUILD)/pool-loan-tests
+	$(BUILD)/pool-loan-tests
+-include $(BUILD)/tests/cifra/pool_loan.d
+
+.PHONY: dma-reservation-test
+dma-reservation-test: $(BUILD)/secret-memory-tests
+	@set -e; for scenario in reserve-absent reserve-untrusted reserve-denied reserve-interrupted reserve-unverified reserve-bad-vma reserve-unaligned reserve-ok; do $(BUILD)/secret-memory-tests $$scenario; done

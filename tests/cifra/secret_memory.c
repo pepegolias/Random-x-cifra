@@ -5,10 +5,12 @@
  * DMA guarantee is tested; production has no fallback or test hooks. */
 #define _GNU_SOURCE 1
 #include "secure_memory.h"
+#include "rx_dma_pool_uapi.h"
 #include "direct_syscalls.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,9 +18,11 @@
 #include <sys/resource.h>
 #include <sys/random.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <unistd.h>
 static const char* mode;
 static unsigned checks,closes,maps,unmaps,rng_calls,zero_target,zero_staging;
+static unsigned opens, requests, secret_fds;
 static int tracked_fd=-1,admitted,deterministic,watching;
 static void* tracked_map;
 static size_t tracked_len;
@@ -27,6 +31,7 @@ static size_t target_size,rng_bytes;
 static void* staging;
 static int ismode(const char* s){return !strcmp(mode,s);}
 static void check(int ok,const char* s){++checks;if(!ok){fprintf(stderr,"FAIL: %s errno=%d\n",s,errno);exit(1);}}
+static int reserve_mode(void){return !strncmp(mode,"reserve-",8);}
 static int pattern(const void* p,size_t n,unsigned char c){const unsigned char* b=p;for(size_t i=0;i<n;i++)if(b[i]!=c)return 0;return 1;}
 int __real_rx_direct_memfd_secret(unsigned);
 int __real_rx_direct_ftruncate(int,off_t);
@@ -38,15 +43,46 @@ ssize_t __real_rx_direct_getrandom(void*,size_t,unsigned);
 ssize_t __real_rx_direct_process_vm_readv(pid_t,const struct iovec*,unsigned long,const struct iovec*,unsigned long,unsigned long);
 void __real_explicit_bzero(void*,size_t);
 FILE* __real_fopen(const char*,const char*);
+int __real_open(const char*,int,...);
+int __real_fstat(int,struct stat*);
+int __wrap_open(const char* path,int flags,...){
+ check(reserve_mode()&&!strcmp(path,RX_DMA_POOL_DEVICE),"fixed device path");
+ check(flags==(O_RDWR|O_NOFOLLOW|O_CLOEXEC),"no redirects or inherited descriptor");
+ ++opens;
+ if(ismode("reserve-absent")){errno=ENOENT;return -1;}
+ tracked_fd=memfd_create("rx-r3-ioctl-test-only",MFD_CLOEXEC);
+ if(tracked_fd>=0)check(!ftruncate(tracked_fd,8192),"fixture extent");
+ return tracked_fd;
+}
+int __wrap_fstat(int fd,struct stat* st){
+ check(fd==tracked_fd,"inspect the device already opened");
+ if(__real_fstat(fd,st))return -1;
+ st->st_mode=ismode("reserve-untrusted")?S_IFREG:S_IFCHR;
+ st->st_uid=0;
+ return 0;
+}
+int __wrap_ioctl(int fd,unsigned long command,...){
+ check(fd==tracked_fd&&command==RX_DMA_POOL_ACQUIRE,"lease acquisition ioctl");
+ va_list ap;va_start(ap,command);struct rx_dma_pool_request* req=va_arg(ap,struct rx_dma_pool_request*);va_end(ap);
+ ++requests;
+ check(req->bytes==8192&&req->abi==RX_DMA_POOL_ABI&&!req->properties,"exact lease extent and ABI");
+ if(ismode("reserve-denied")){errno=EOPNOTSUPP;return -1;}
+ if(ismode("reserve-interrupted")){errno=EINTR;return -1;}
+ req->properties=ismode("reserve-unverified")?0:RX_DMA_POOL_CONTINUOUS;
+ return 0;
+}
 FILE* __wrap_fopen(const char* path,const char* flags){
  if(tracked_map&&!strcmp(path,"/proc/self/smaps")&&!ismode("native")){
   if(ismode("smaps-unreadable")){errno=EACCES;return NULL;}
   FILE* f=tmpfile();if(!f)return NULL;
-  fprintf(f,"%lx-%lx rw-s 0 0:0 0\nVmFlags: rd wr sh mr mw ms %sdd nh dc \n",(unsigned long)(uintptr_t)tracked_map,(unsigned long)((uintptr_t)tracked_map+tracked_len),ismode("unlocked")?"":"lo ");rewind(f);return f;
+  fprintf(f,"%lx-%lx rw-s 0 0:0 0\nVmFlags: rd wr sh mr mw ms %sdd nh dc \n",(unsigned long)(uintptr_t)tracked_map,(unsigned long)((uintptr_t)tracked_map+tracked_len),reserve_mode() ? (ismode("reserve-bad-vma")?"lo ":"io pf de ") :
+    (ismode("unlocked")?"":"lo "));rewind(f);return f;
  }return __real_fopen(path,flags);
 }
 int __wrap_rx_direct_mlockall(int flags){check(flags==(MCL_CURRENT|MCL_FUTURE),"process lock flags preserved (fixture substitution)");return 0;}
 int __wrap_rx_direct_memfd_secret(unsigned flags){
+ ++secret_fds;
+ check(!reserve_mode(),"R3 may not call CPU-only secretmem");
  check(flags==O_CLOEXEC,"close-on-exec requested");
  if(ismode("enosys")||ismode("eperm")){errno=ismode("enosys")?ENOSYS:EPERM;return -1;}
  tracked_fd=ismode("native") ? __real_rx_direct_memfd_secret(flags) :
@@ -115,9 +151,33 @@ static void mapping_flags(void* p){
   if(selected&&!strncmp(line,"VmFlags:",8)){check(strstr(line," lo ")&&strstr(line," dd ")&&strstr(line," nh ")&&strstr(line," dc "),"kernel locked/nodump/nohuge/dontfork flags");found=1;break;}}
  fclose(f);check(found,"secret VMA inspected");
 }
+static void reserve_test(void) {
+ if(ismode("reserve-unaligned")){
+  check(!rx_dma_reservation_acquire(1)&&errno==EINVAL&&!opens,"invalid extent rejected before open");
+  return;
+ }
+ target=rx_dma_reservation_acquire(8192);target_size=8192;
+ int error=errno;
+ if(ismode("reserve-ok")){
+  check(target==tracked_map&&target&&opens==1&&requests==1&&maps==1&&closes==1,"validated lease mapped once");
+  memset(target,0x55,target_size);admitted=1;deterministic=watching=1;
+  rx_dma_reservation_release(target,target_size);
+  check(zero_target==1&&zero_staging==1&&unmaps==1,"full wipe precedes unmap");
+ }else{
+  check(!target&&opens==1&&!secret_fds,"non-admission never uses secretmem");
+  if(ismode("reserve-absent"))check(error==ENOENT&&!requests&&!maps&&!closes,"missing device");
+  else if(ismode("reserve-untrusted"))check(error==ENODEV&&!requests&&!maps&&closes==1,"untrusted node");
+  else if(ismode("reserve-denied"))check(error==EOPNOTSUPP&&requests==1&&!maps&&closes==1,"no platform guarantee");
+  else if(ismode("reserve-interrupted"))check(error==EINTR&&requests==1&&!maps&&closes==1,"uncertain ioctl not retried");
+  else if(ismode("reserve-unverified"))check(error==ENOTSUP&&requests==1&&!maps&&closes==1,"missing proof bit rejected");
+  else if(ismode("reserve-bad-vma"))check(error==ENOTSUP&&requests==1&&maps==1&&closes==1&&unmaps==1,"CPU mapping proof still required");
+ }
+ check(!secret_fds,"strict admission never opens legacy memory");
+}
 int main(int argc,char** argv){
  if(argc!=2)return 2;
  mode=argv[1];check(!rx_security_init(),"security init");
+ if(reserve_mode()){reserve_test();goto done;}
  if(ismode("overflow")){check(!rx_secure_alloc_secret(SIZE_MAX)&&errno==ENOMEM,"overflow rejected before fd");check(tracked_fd==-1&&maps==0,"overflow no side effects");goto done;}
  if(ismode("limit")){struct rlimit r;check(!getrlimit(RLIMIT_MEMLOCK,&r),"read locking limit");r.rlim_cur=0;check(!setrlimit(RLIMIT_MEMLOCK,&r),"lower limit for negative test");}
  target=rx_secure_alloc_secret(8193);target_size=12288;

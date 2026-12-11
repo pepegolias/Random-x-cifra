@@ -9,6 +9,16 @@ namespace rxplatform { class DmaWatch; }
 namespace rxargon {
 constexpr size_t POOL_BYTES = size_t(1048576)*1024;
 constexpr size_t OPERATION_BUDGET = size_t(2)*1024*1024*1024;
+namespace detail {
+// One outstanding loan. Only the recorded span may be returned and erased.
+class PoolLoan {
+    size_t bytes_ = 0;
+public:
+    bool outstanding() const noexcept { return bytes_ != 0; }
+    bool borrow(size_t bytes) noexcept;
+    bool give_back(void* pool, void* returned, size_t bytes) noexcept;
+};
+}
 // One pinned Argon2 matrix per admitted operation. The process queue and a
 // per-UID flock cover the entire operation, including its RandomX caches.
 class Operation {
@@ -16,7 +26,8 @@ class Operation {
     std::mutex monitor_mutex_;
     void* pool_ = nullptr;
     int lock_ = -1;
-    bool owner_ = false, borrowed_ = false;
+    bool owner_ = false;
+    detail::PoolLoan loan_;
 public:
     Operation();
     ~Operation();

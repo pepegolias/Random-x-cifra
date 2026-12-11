@@ -83,6 +83,17 @@ bool within_budget(uint64_t physical,uint64_t available,uint64_t cap,uint64_t cu
     return physical>0 && need<=ceiling && available>=need && memlock>=need &&
            (cap==UINT64_MAX || (current<=ceiling && need<=ceiling-current));
 }
+bool detail::PoolLoan::borrow(size_t bytes) noexcept {
+    if (outstanding() || !bytes || bytes > POOL_BYTES) return false;
+    bytes_ = bytes;
+    return true;
+}
+bool detail::PoolLoan::give_back(void* pool, void* returned, size_t bytes) noexcept {
+    if (!outstanding() || !pool || returned != pool || bytes != bytes_) return false;
+    rx_secure_wipe(pool, bytes_);
+    bytes_ = 0;
+    return true;
+}
 Operation* Operation::current(){return active;}
 Operation::Operation() {
     if(active)return;
@@ -132,11 +143,13 @@ Operation::Operation() {
         dma_status = rx_dma_preflight();
         if(dma_status) throw std::runtime_error(rx_dma_error_message(dma_status));
         monitor_->check();
-        pool_=rxsecure::allocate_secret(POOL_BYTES);
+        pool_=rx_dma_reservation_acquire(POOL_BYTES);
+        if (!pool_) throw std::runtime_error(
+            "Reserva DMA R3 indisponivel: kernel sem provedor protegido ou orcamento insuficiente; sem fallback");
         monitor_->check();
         active=this;
     }catch(...) {
-        if(pool_){rx_secure_free(pool_);pool_=nullptr;}
+        if(pool_){rx_dma_reservation_release(pool_, POOL_BYTES);pool_=nullptr;}
         leave_queue(this);if(lock_>=0)::close(lock_);
         if(owner_){std::lock_guard<std::mutex> lock(queue_mutex);occupied=false;}
         throw;
@@ -144,8 +157,8 @@ Operation::Operation() {
 }
 Operation::~Operation() {
     if(!owner_)return;
-    if(borrowed_)rx_security_fatal("Matriz ainda emprestada ao encerrar o pool");
-    rx_secure_free(pool_);active=nullptr;::close(lock_);
+    if(loan_.outstanding())rx_security_fatal("Matriz ainda emprestada ao encerrar o pool");
+    rx_dma_reservation_release(pool_, POOL_BYTES);active=nullptr;::close(lock_);
     std::lock_guard<std::mutex> lock(queue_mutex);occupied=false;
 }
 void Operation::check_dma() {
@@ -158,14 +171,15 @@ void Operation::check_current_dma() {
     active->check_dma();
 }
 void* Operation::borrow(size_t bytes) {
-    if(!active||active->borrowed_||bytes>POOL_BYTES||!bytes)
+    if(!active || active->loan_.outstanding() || bytes>POOL_BYTES || !bytes)
         throw std::runtime_error("Pedido fora do pool Argon2id");
     check_current_dma();
-    active->borrowed_=true;return active->pool_;
+    if (!active->loan_.borrow(bytes)) rx_security_fatal("Emprestimo de matriz invalido");
+    return active->pool_;
 }
 void Operation::give_back(void* p,size_t bytes) noexcept {
-    if(!active||p!=active->pool_||!active->borrowed_)rx_security_fatal("Devolucao de matriz invalida");
-    rx_secure_wipe(p,bytes);active->borrowed_=false;
+    if(!active || !active->loan_.give_back(active->pool_, p, bytes))
+        rx_security_fatal("Devolucao de matriz invalida");
 }
 Matrix::Matrix(size_t n):p_(scope_.borrow(n)),n_(n){}
 Matrix::~Matrix(){scope_.give_back(p_,n_);}

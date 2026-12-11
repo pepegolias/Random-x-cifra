@@ -122,57 +122,30 @@ extern "C" {
 			return cache;
 		}
 
+		// The kernel lease owns 4 KiB pages. Do not silently substitute
+		// huge pages or an ordinary allocator for the protected cache.
+		if (flags & RANDOMX_FLAG_LARGE_PAGES) return nullptr;
+		if (rx_dma_preflight()) return nullptr;
+		auto* memory = static_cast<uint8_t*>(rx_dma_reservation_acquire(randomx::CacheSize));
+		if (!memory) return nullptr;
 		try {
 			cache = new randomx_cache();
+			cache->memory = memory;
+			cache->dealloc = &randomx::deallocCache;
 			cache->argonImpl = impl;
-			switch ((int)(flags & (RANDOMX_FLAG_JIT | RANDOMX_FLAG_LARGE_PAGES))) {
-				case RANDOMX_FLAG_DEFAULT:
-					cache->dealloc = &randomx::deallocCache<randomx::DefaultAllocator>;
-					cache->jit = nullptr;
-					cache->initialize = &randomx::initCache;
-					cache->datasetInit = &randomx::initDataset;
-					cache->memory = (uint8_t*)randomx::DefaultAllocator::allocMemory(randomx::CacheSize);
-					break;
-
-				case RANDOMX_FLAG_JIT:
-					cache->dealloc = &randomx::deallocCache<randomx::DefaultAllocator>;
-					cache->jit = new randomx::JitCompiler();
-					cache->initialize = &randomx::initCacheCompile;
-					cache->datasetInit = cache->jit->getDatasetInitFunc();
-					cache->memory = (uint8_t*)randomx::DefaultAllocator::allocMemory(randomx::CacheSize);
-					break;
-
-				case RANDOMX_FLAG_LARGE_PAGES:
-					cache->dealloc = &randomx::deallocCache<randomx::LargePageAllocator>;
-					cache->jit = nullptr;
-					cache->initialize = &randomx::initCache;
-					cache->datasetInit = &randomx::initDataset;
-					cache->memory = (uint8_t*)randomx::LargePageAllocator::allocMemory(randomx::CacheSize);
-					break;
-
-				case RANDOMX_FLAG_JIT | RANDOMX_FLAG_LARGE_PAGES:
-					cache->dealloc = &randomx::deallocCache<randomx::LargePageAllocator>;
-					cache->jit = new randomx::JitCompiler();
-					cache->initialize = &randomx::initCacheCompile;
-					cache->datasetInit = cache->jit->getDatasetInitFunc();
-					cache->memory = (uint8_t*)randomx::LargePageAllocator::allocMemory(randomx::CacheSize);
-					break;
-
-				default:
-					UNREACHABLE;
+			if (flags & RANDOMX_FLAG_JIT) {
+				cache->jit = new randomx::JitCompiler();
+				cache->initialize = &randomx::initCacheCompile;
+				cache->datasetInit = cache->jit->getDatasetInitFunc();
+			} else {
+				cache->initialize = &randomx::initCache;
+				cache->datasetInit = &randomx::initDataset;
 			}
+		} catch (...) {
+			if (cache) randomx_release_cache(cache);
+			else rx_dma_reservation_release(memory, randomx::CacheSize);
+			return nullptr;
 		}
-		catch (std::exception &ex) {
-			if (cache != nullptr) {
-				randomx_release_cache(cache);
-				cache = nullptr;
-			}
-		}
-		if (cache && cache->memory == nullptr) {
-			randomx_release_cache(cache);
-			cache = nullptr;
-		}
-
 		return cache;
 	}
 

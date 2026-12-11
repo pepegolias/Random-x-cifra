@@ -4,6 +4,7 @@
 #endif
 #include "direct_syscalls.h"
 #include "secure_memory.h"
+#include "rx_dma_pool_uapi.h"
 #if !defined(__linux__)
 #error "RandomX-Cifra hardened release requires Linux; no insecure platform fallback"
 #endif
@@ -13,10 +14,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -289,7 +292,7 @@ static void close_mapping_stream(void* opaque) {
     struct mapping_stream* stream = opaque;
     stream->close_result = fclose(stream->file);
 }
-static int verify_secret_mapping(void* base, size_t length) {
+static int verify_secret_mapping(void* base, size_t length, int reserved) {
     FILE* input = fopen("/proc/self/smaps", "re");
     if (!input) return -1;
     char line[1024];
@@ -302,8 +305,9 @@ static int verify_secret_mapping(void* base, size_t length) {
         if (sscanf(line, "%lx-%lx", &first, &last) == 2)
             selected = first == (uintptr_t)base && last-first == length;
         if (selected && !strncmp(line, "VmFlags:", 8)) {
-            verified = strstr(line, " lo ") && strstr(line, " dd ") &&
-                       strstr(line, " nh ") && strstr(line, " dc ");
+            verified = strstr(line, " dd ") && strstr(line, " nh ") && strstr(line, " dc ") &&
+                       (reserved ? (strstr(line, " io ") && strstr(line, " pf ") &&
+                                    strstr(line, " de ")) : strstr(line, " lo ") != NULL);
             break;
         }
     }
@@ -364,7 +368,7 @@ void* rx_secure_alloc_secret(size_t size) {
     if (rx_direct_madvise(pending.base, length, MADV_NOHUGEPAGE) ||
         rx_direct_madvise(pending.base, length, MADV_DONTDUMP) ||
         rx_direct_madvise(pending.base, length, MADV_DONTFORK)) goto finished;
-    if (verify_secret_mapping(pending.base, length)) goto finished;
+    if (verify_secret_mapping(pending.base, length, 0)) goto finished;
     {
         int owned = pending.fd;
         pending.fd = -1; /* Linux close errors are never retried. */
@@ -384,6 +388,68 @@ void* rx_secure_alloc_secret(size_t size) {
 finished:
     pthread_cleanup_pop(1); /* Close/unmap on failure; unlock on every path. */
     return result;
+}
+
+
+void* rx_dma_reservation_acquire(size_t bytes) {
+    if (rx_security_init()) return NULL;
+    if (!bytes || bytes % RX_PAGE_BYTES) { errno = EINVAL; return NULL; }
+
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_MEMLOCK, &limit)) return NULL;
+    if (limit.rlim_cur != RLIM_INFINITY && (uintmax_t)bytes > (uintmax_t)limit.rlim_cur) {
+        errno = ENOMEM; return NULL;
+    }
+
+    const int error = pthread_mutex_lock(&secret_fork_mutex);
+    if (error) { errno = error; return NULL; }
+    void* result = NULL;
+    int saved_errno = 0;
+    struct pending_secret pending = { -1, MAP_FAILED, bytes };
+    pthread_cleanup_push(discard_pending_secret, &pending);
+
+    do {
+        pending.fd = open(RX_DMA_POOL_DEVICE, O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+    } while (pending.fd < 0 && errno == EINTR);
+    if (pending.fd < 0) goto finished;
+    struct stat st;
+    if (fstat(pending.fd, &st)) goto finished;
+    if (!S_ISCHR(st.st_mode) || st.st_uid != 0) { errno = ENODEV; goto finished; }
+
+    struct rx_dma_pool_request request = { bytes, RX_DMA_POOL_ABI, 0 };
+    /* The request is not retried: an interrupted call may have acquired a
+     * lease. Closing the descriptor safely rolls back an uncertain outcome. */
+    if (ioctl(pending.fd, RX_DMA_POOL_ACQUIRE, &request)) goto finished;
+    if (request.bytes != bytes || request.abi != RX_DMA_POOL_ABI ||
+        request.properties != RX_DMA_POOL_CONTINUOUS) {
+        errno = ENOTSUP; goto finished;
+    }
+    pending.base = rx_direct_mmap(NULL, bytes, PROT_READ|PROT_WRITE, MAP_SHARED, pending.fd, 0);
+    if (pending.base == MAP_FAILED) goto finished;
+    /* Verify independent CPU properties; these are not DMA evidence. The
+     * kernel sets the no-fork/no-dump flags before mmap returns. */
+    if (verify_secret_mapping(pending.base, bytes, 1)) goto finished;
+    {
+        const int owned = pending.fd;
+        pending.fd = -1;
+        if (rx_direct_close(owned)) goto finished;
+    }
+    result = pending.base;
+    pending.base = MAP_FAILED; /* The VMA now owns the kernel file reference. */
+finished:
+    saved_errno = errno;
+    pthread_cleanup_pop(1);
+    errno = saved_errno;
+    return result;
+}
+
+void rx_dma_reservation_release(void* memory, size_t bytes) {
+    if (!memory) return;
+    if (!bytes || bytes % RX_PAGE_BYTES) rx_security_fatal("Extensao de reserva DMA invalida");
+    /* Repeat erasure in application order. The kernel independently erases
+     * at final release, including after SIGKILL or partial VMA teardown. */
+    rx_secure_wipe(memory, bytes);
+    if (rx_direct_munmap(memory, bytes)) rx_security_fatal("Falha ao liberar reserva DMA");
 }
 
 void rx_secure_free(void* memory) {

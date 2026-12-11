@@ -1,0 +1,246 @@
+diff --git a/drivers/iommu/intel/Kconfig b/drivers/iommu/intel/Kconfig
+index 60aecc2..40370d8 100644
+--- a/drivers/iommu/intel/Kconfig
++++ b/drivers/iommu/intel/Kconfig
+@@ -100,9 +100,33 @@ endif # INTEL_IOMMU
+ 
+ config INTEL_IOMMU_RX_DMA_PMR
+ 	bool "Intel VT-d firmware PMR adoption for RandomX-Cifra"
+-	depends on INTEL_IOMMU && IOMMU_RX_DMA_LEASE
++	depends on INTEL_IOMMU && IOMMU_RX_DMA_LEASE && DMI
++	select CRYPTO_LIB_SHA256
+ 	help
+-	  Keep an existing firmware-protected high-memory range on a
+-	  board/firmware combination qualified by built-in platform code.
+-	  The generic configuration has no qualified platform and rejects
+-	  all leases. No register programming or weaker fallback is provided.
++	  Keep an existing firmware-protected high-memory region on the
++	  exact native machine enrolled in this trusted kernel image.
++	  The default, unenrolled image rejects all loans.
++
++config INTEL_IOMMU_RX_DMA_HOST_ID
++	string "SHA-256 fingerprint of enrolled host"
++	depends on INTEL_IOMMU_RX_DMA_PMR
++	default ""
++	help
++	  Set only using the deployment enrollment procedure. This must
++	  match the native machine, firmware, CPU and effective DMAR table.
++
++config INTEL_IOMMU_RX_DMA_HOST_EVIDENCE
++	string "SHA-256 of the approved host coverage record"
++	depends on INTEL_IOMMU_RX_DMA_PMR
++	default ""
++	help
++	  Identify the offline platform coverage review. Trust is rooted
++	  in the built-in policy of a verified kernel, not in this hash alone.
++
++config INTEL_IOMMU_RX_DMA_HOST_GRANULE
++	hex "Verified high PMR granule in bytes"
++	depends on INTEL_IOMMU_RX_DMA_PMR
++	default 0
++	help
++	  Set from the hardware documentation for this exact machine.
++	  Zero leaves the feature disabled.
+diff --git a/drivers/iommu/intel/iommu.c b/drivers/iommu/intel/iommu.c
+index 8ef2027..21e4960 100644
+--- a/drivers/iommu/intel/iommu.c
++++ b/drivers/iommu/intel/iommu.c
+@@ -3271,6 +3271,7 @@ int __init intel_iommu_init(void)
+ 		pr_info("No SATC found\n");
+ 
+ 	init_no_remapping_devices();
++	rx_vtd_pmr_qualify_host(dmar_tbl);
+ 
+ 	ret = init_dmars();
+ 	if (ret) {
+diff --git a/drivers/iommu/intel/rx-vtd-pmr.c b/drivers/iommu/intel/rx-vtd-pmr.c
+index c786cb0..07110f6 100644
+--- a/drivers/iommu/intel/rx-vtd-pmr.c
++++ b/drivers/iommu/intel/rx-vtd-pmr.c
+@@ -1,9 +1,13 @@
+ // SPDX-License-Identifier: GPL-2.0
++#include <crypto/sha2.h>
++#include <linux/dmi.h>
+ #include <linux/errno.h>
+ #include <linux/memblock.h>
+ #include <linux/overflow.h>
+ #include <linux/rx-dma-platform.h>
+ #include <linux/sizes.h>
++#include <linux/tboot.h>
++#include <linux/uuid.h>
+ #include <asm/cpufeature.h>
+ 
+ #include "iommu.h"
+@@ -14,27 +18,71 @@
+ static unsigned int rx_vtd_pins;
+ 
+ /*
+- * No qualified board/firmware exists in this source tree yet. Only native
+- * built-in board code that has established the contract may override this.
++ * Enrollment is part of the trusted kernel image. It authenticates an
++ * operator-approved, machine-specific coverage profile against live boot
++ * identity; hashing inventory by itself does not prove bus coverage.
+  */
+-unsigned long __weak rx_vtd_pmr_platform_granule(void)
+-{
+-	return 0;
+-}
++static unsigned long rx_vtd_host_granule __ro_after_init;
+ 
+-static bool rx_vtd_reserve(phys_addr_t *base, phys_addr_t *len, unsigned long *granule)
++static bool __init rx_vtd_hash_matches(const struct acpi_table_header *dmar)
+ {
+-	if (boot_cpu_has(X86_FEATURE_HYPERVISOR))
++	static const char label[] = "rxcifra-vtd-host-v1";
++	static const enum dmi_field fields[] = {
++		DMI_PRODUCT_UUID, DMI_SYS_VENDOR, DMI_PRODUCT_NAME,
++		DMI_BOARD_VENDOR, DMI_BOARD_NAME, DMI_BOARD_VERSION,
++		DMI_BIOS_VENDOR, DMI_BIOS_VERSION, DMI_BIOS_DATE,
++	};
++	struct sha256_state state;
++	u8 expected[SHA256_DIGEST_SIZE], observed[SHA256_DIGEST_SIZE];
++	u8 evidence[SHA256_DIGEST_SIZE];
++	char cpu[64];
++	const char *uuid = dmi_get_system_info(DMI_PRODUCT_UUID);
++	unsigned int i, length;
++
++	if (boot_cpu_data.x86_vendor != X86_VENDOR_INTEL ||
++	    boot_cpu_has(X86_FEATURE_HYPERVISOR) || tboot_enabled())
+ 		return false;
+-
+-	*granule = rx_vtd_pmr_platform_granule();
+-	if (*granule < VTD_PAGE_SIZE || *granule > SZ_1G ||
+-	    !is_power_of_2(*granule))
++	if (!dmar || memcmp(dmar->signature, ACPI_SIG_DMAR, ACPI_NAMESEG_SIZE) ||
++	    dmar->length < sizeof(struct acpi_table_dmar) ||
++	    dmar->length > SZ_1M)
++		return false;
++	if (!uuid || !uuid_is_valid(uuid) ||
++	    !strcasecmp(uuid, "00000000-0000-0000-0000-000000000000") ||
++	    !strcasecmp(uuid, "ffffffff-ffff-ffff-ffff-ffffffffffff"))
++		return false;
++	if (strlen(CONFIG_INTEL_IOMMU_RX_DMA_HOST_ID) != SHA256_DIGEST_SIZE * 2 ||
++	    strlen(CONFIG_INTEL_IOMMU_RX_DMA_HOST_EVIDENCE) != SHA256_DIGEST_SIZE * 2 ||
++	    hex2bin(expected, CONFIG_INTEL_IOMMU_RX_DMA_HOST_ID, sizeof(expected)) ||
++	    hex2bin(evidence, CONFIG_INTEL_IOMMU_RX_DMA_HOST_EVIDENCE, sizeof(evidence)) ||
++	    !memchr_inv(expected, 0, sizeof(expected)) ||
++	    !memchr_inv(evidence, 0, sizeof(evidence)))
+ 		return false;
+ 
+-	return reserve_mem_find_by_name("rxcifra", base, len) &&
+-	       *base >= SZ_4G && *len &&
+-	       IS_ALIGNED(*base, *granule) && IS_ALIGNED(*len, *granule);
++	sha256_init(&state);
++	sha256_update(&state, (const u8 *)label, sizeof(label));
++	for (i = 0; i < ARRAY_SIZE(fields); i++) {
++		const char *s = dmi_get_system_info(fields[i]);
++
++		if (!s)
++			return false;
++		length = strnlen(s, 256);
++		if (!length || length == 256)
++			return false;
++		sha256_update(&state, (const u8 *)s, length + 1);
++	}
++	length = scnprintf(cpu, sizeof(cpu), "%u:%u:%u:%u",
++			   boot_cpu_data.x86, boot_cpu_data.x86_model,
++			   boot_cpu_data.x86_stepping, boot_cpu_data.microcode);
++	sha256_update(&state, (const u8 *)cpu, length + 1);
++	sha256_update(&state, (const u8 *)dmar, dmar->length);
++	sha256_final(&state, observed);
++	return !memcmp(expected, observed, sizeof(expected));
++}
++
++static bool rx_vtd_reserve(phys_addr_t *base, phys_addr_t *len, unsigned long *granule)
++{
++	*granule = READ_ONCE(rx_vtd_host_granule);
++	return *granule && reserve_mem_find_by_name("rxcifra", base, len);
+ }
+ 
+ /* Called under the Intel register spinlock. Read only: do not overwrite
+@@ -72,6 +120,44 @@ static bool rx_vtd_range_programmed(struct intel_iommu *iommu,
+ 	return rx_vtd_pmr_extent_matches(start, bytes, granule, base, limit);
+ }
+ 
++void __init rx_vtd_pmr_qualify_host(const struct acpi_table_header *dmar)
++{
++	const unsigned long granule = CONFIG_INTEL_IOMMU_RX_DMA_HOST_GRANULE;
++	struct dmar_drhd_unit *drhd;
++	struct intel_iommu *iommu;
++	phys_addr_t start, bytes, last;
++	unsigned long flags;
++	unsigned int include_all = 0;
++
++	lockdep_assert_held_write(&dmar_global_lock);
++	if (granule < VTD_PAGE_SIZE || granule > SZ_1G || !is_power_of_2(granule) ||
++	    !rx_vtd_hash_matches(dmar) || !dmar_platform_optin() ||
++	    !reserve_mem_find_by_name("rxcifra", &start, &bytes) ||
++	    !bytes || start < SZ_4G || !IS_ALIGNED(start, granule) ||
++	    !IS_ALIGNED(bytes, granule) || check_add_overflow(start, bytes - 1, &last))
++		return;
++
++	/* Stage the entire set before any routine can preserve a partial PMR. */
++	for_each_iommu(iommu, drhd) {
++		bool valid;
++
++		if (!iommu || !iommu->reg || drhd->ignored || drhd->segment)
++			return;
++		if (drhd->include_all)
++			include_all++;
++		raw_spin_lock_irqsave(&iommu->register_lock, flags);
++		valid = rx_vtd_range_programmed(iommu, start, bytes, granule);
++		raw_spin_unlock_irqrestore(&iommu->register_lock, flags);
++		if (!valid)
++			return;
++	}
++	if (include_all != 1)
++		return;
++
++	WRITE_ONCE(rx_vtd_host_granule, granule);
++	pr_info("DMAR: native RandomX-Cifra host profile matched; admission still gated by live PMR\n");
++}
++
+ bool rx_vtd_pmr_preserve_locked(struct intel_iommu *iommu)
+ {
+ 	phys_addr_t start, bytes;
+@@ -92,7 +178,8 @@ bool rx_vtd_pmr_preserve_locked(struct intel_iommu *iommu)
+ bool rx_vtd_pmr_blocks_hotplug(void)
+ {
+ 	lockdep_assert_held_write(&dmar_global_lock);
+-	return rx_vtd_pins != 0;
++	/* Keep the enrolled remapper topology fixed even between leases. */
++	return READ_ONCE(rx_vtd_host_granule) != 0 || rx_vtd_pins != 0;
+ }
+ 
+ static int rx_vtd_audit_locked(phys_addr_t start, size_t bytes)
+diff --git a/drivers/iommu/intel/rx-vtd-pmr.h b/drivers/iommu/intel/rx-vtd-pmr.h
+index 36d6265..3452ce9 100644
+--- a/drivers/iommu/intel/rx-vtd-pmr.h
++++ b/drivers/iommu/intel/rx-vtd-pmr.h
+@@ -2,22 +2,17 @@
+ #ifndef _INTEL_RX_VTD_PMR_H
+ #define _INTEL_RX_VTD_PMR_H
+ #include <linux/types.h>
++#include <linux/init.h>
+ 
+ struct intel_iommu;
++struct acpi_table_header;
+ 
+ #ifdef CONFIG_INTEL_IOMMU_RX_DMA_PMR
+-/*
+- * Board-specific, built-in platform proof. Return the PMR register granule
+- * only for an audited CPU, chipset and firmware combination: DRHD coverage
+- * for every ingress, no coherent/cross-fabric bypass, fixed remapper topology
+- * while pinned, and no firmware writing PMR after hand-off.
+- * The hook is called with IRQs disabled; return an immutable value without
+- * sleeping. A boot parameter, DMI string alone or DMAR opt-in flag is not proof.
+- */
+-unsigned long rx_vtd_pmr_platform_granule(void);
++void __init rx_vtd_pmr_qualify_host(const struct acpi_table_header *dmar);
+ bool rx_vtd_pmr_preserve_locked(struct intel_iommu *iommu);
+ bool rx_vtd_pmr_blocks_hotplug(void);
+ #else
++static inline void rx_vtd_pmr_qualify_host(const struct acpi_table_header *dmar) {}
+ static inline bool rx_vtd_pmr_preserve_locked(struct intel_iommu *iommu)
+ {
+ 	return false;

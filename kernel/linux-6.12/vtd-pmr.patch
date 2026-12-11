@@ -1,0 +1,323 @@
+diff --git a/drivers/iommu/intel/Kconfig b/drivers/iommu/intel/Kconfig
+index 88fd32a..60aecc2 100644
+--- a/drivers/iommu/intel/Kconfig
++++ b/drivers/iommu/intel/Kconfig
+@@ -97,3 +97,12 @@ config INTEL_IOMMU_PERF_EVENTS
+ 	  processors which support Intel VT-d 4.0 and later.
+ 
+ endif # INTEL_IOMMU
++
++config INTEL_IOMMU_RX_DMA_PMR
++	bool "Intel VT-d firmware PMR adoption for RandomX-Cifra"
++	depends on INTEL_IOMMU && IOMMU_RX_DMA_LEASE
++	help
++	  Keep an existing firmware-protected high-memory range on a
++	  board/firmware combination qualified by built-in platform code.
++	  The generic configuration has no qualified platform and rejects
++	  all leases. No register programming or weaker fallback is provided.
+diff --git a/drivers/iommu/intel/Makefile b/drivers/iommu/intel/Makefile
+index c8beb02..eeeea8c 100644
+--- a/drivers/iommu/intel/Makefile
++++ b/drivers/iommu/intel/Makefile
+@@ -9,3 +9,4 @@ ifdef CONFIG_INTEL_IOMMU
+ obj-$(CONFIG_IRQ_REMAP) += irq_remapping.o
+ endif
+ obj-$(CONFIG_INTEL_IOMMU_PERF_EVENTS) += perfmon.o
++obj-$(CONFIG_INTEL_IOMMU_RX_DMA_PMR) += rx-vtd-pmr.o
+diff --git a/drivers/iommu/intel/dmar.c b/drivers/iommu/intel/dmar.c
+index eaf862e..e8fcb13 100644
+--- a/drivers/iommu/intel/dmar.c
++++ b/drivers/iommu/intel/dmar.c
+@@ -31,6 +31,7 @@
+ #include <asm/irq_remapping.h>
+ 
+ #include "iommu.h"
++#include "rx-vtd-pmr.h"
+ #include "../irq_remapping.h"
+ #include "../iommu-pages.h"
+ #include "perf.h"
+@@ -2369,7 +2370,9 @@ static int dmar_device_hotplug(acpi_handle handle, bool insert)
+ 		return 0;
+ 
+ 	down_write(&dmar_global_lock);
+-	if (insert)
++	if (rx_vtd_pmr_blocks_hotplug())
++		ret = -EBUSY;
++	else if (insert)
+ 		ret = dmar_hotplug_insert(tmp);
+ 	else
+ 		ret = dmar_hotplug_remove(tmp);
+diff --git a/drivers/iommu/intel/iommu.c b/drivers/iommu/intel/iommu.c
+index e087049..8ef2027 100644
+--- a/drivers/iommu/intel/iommu.c
++++ b/drivers/iommu/intel/iommu.c
+@@ -26,6 +26,7 @@
+ #include <uapi/linux/iommufd.h>
+ 
+ #include "iommu.h"
++#include "rx-vtd-pmr.h"
+ #include "../dma-iommu.h"
+ #include "../irq_remapping.h"
+ #include "../iommu-pages.h"
+@@ -1315,6 +1316,8 @@ static void iommu_disable_protect_mem_regions(struct intel_iommu *iommu)
+ 		return;
+ 
+ 	raw_spin_lock_irqsave(&iommu->register_lock, flags);
++	if (rx_vtd_pmr_preserve_locked(iommu))
++		goto unlock;
+ 	pmen = readl(iommu->reg + DMAR_PMEN_REG);
+ 	pmen &= ~DMA_PMEN_EPM;
+ 	writel(pmen, iommu->reg + DMAR_PMEN_REG);
+@@ -1323,6 +1326,7 @@ static void iommu_disable_protect_mem_regions(struct intel_iommu *iommu)
+ 	IOMMU_WAIT_OP(iommu, DMAR_PMEN_REG,
+ 		readl, !(pmen & DMA_PMEN_PRS), pmen);
+ 
++unlock:
+ 	raw_spin_unlock_irqrestore(&iommu->register_lock, flags);
+ }
+ 
+diff --git a/drivers/iommu/intel/iommu.h b/drivers/iommu/intel/iommu.h
+index 1497f31..6e462a9 100644
+--- a/drivers/iommu/intel/iommu.h
++++ b/drivers/iommu/intel/iommu.h
+@@ -714,6 +714,9 @@ struct intel_iommu {
+ 	u64		vccap;
+ 	u64		ecmdcap[DMA_MAX_NUM_ECMDCAP];
+ 	u32		gcmd; /* Holds TE, EAFL. Don't need SRTP, SFL, WBF */
++#ifdef CONFIG_INTEL_IOMMU_RX_DMA_PMR
++	bool		rx_pmr_preserved; /* register_lock */
++#endif
+ 	raw_spinlock_t	register_lock; /* protect register handling */
+ 	int		seq_id;	/* sequence id of the iommu */
+ 	int		agaw; /* agaw of this iommu */
+diff --git a/drivers/iommu/intel/rx-vtd-pmr-extent.h b/drivers/iommu/intel/rx-vtd-pmr-extent.h
+new file mode 100644
+index 0000000..6c70710
+--- /dev/null
++++ b/drivers/iommu/intel/rx-vtd-pmr-extent.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _INTEL_RX_VTD_PMR_EXTENT_H
++#define _INTEL_RX_VTD_PMR_EXTENT_H
++
++#include <linux/types.h>
++
++/* Pure register decoding, shared with the userspace fixture. */
++static inline int rx_vtd_pmr_extent_matches(__u64 start, __u64 bytes,
++					    __u64 granule, __u64 base,
++					    __u64 raw_limit)
++{
++	__u64 last, mask;
++
++	if (!bytes || !granule || (granule & (granule - 1)) ||
++	    bytes - 1 > ~(__u64)0 - start)
++		return 0;
++	mask = granule - 1;
++	last = start + bytes - 1;
++	return !((start | bytes | raw_limit) & mask) &&
++	       base == start && raw_limit == (last & ~mask);
++}
++#endif
+diff --git a/drivers/iommu/intel/rx-vtd-pmr.c b/drivers/iommu/intel/rx-vtd-pmr.c
+new file mode 100644
+index 0000000..c786cb0
+--- /dev/null
++++ b/drivers/iommu/intel/rx-vtd-pmr.c
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: GPL-2.0
++#include <linux/errno.h>
++#include <linux/memblock.h>
++#include <linux/overflow.h>
++#include <linux/rx-dma-platform.h>
++#include <linux/sizes.h>
++#include <asm/cpufeature.h>
++
++#include "iommu.h"
++#include "rx-vtd-pmr.h"
++#include "rx-vtd-pmr-extent.h"
++
++/* Serialize with DRHD enumeration, addition and removal. */
++static unsigned int rx_vtd_pins;
++
++/*
++ * No qualified board/firmware exists in this source tree yet. Only native
++ * built-in board code that has established the contract may override this.
++ */
++unsigned long __weak rx_vtd_pmr_platform_granule(void)
++{
++	return 0;
++}
++
++static bool rx_vtd_reserve(phys_addr_t *base, phys_addr_t *len, unsigned long *granule)
++{
++	if (boot_cpu_has(X86_FEATURE_HYPERVISOR))
++		return false;
++
++	*granule = rx_vtd_pmr_platform_granule();
++	if (*granule < VTD_PAGE_SIZE || *granule > SZ_1G ||
++	    !is_power_of_2(*granule))
++		return false;
++
++	return reserve_mem_find_by_name("rxcifra", base, len) &&
++	       *base >= SZ_4G && *len &&
++	       IS_ALIGNED(*base, *granule) && IS_ALIGNED(*len, *granule);
++}
++
++/* Called under the Intel register spinlock. Read only: do not overwrite
++ * existing firmware ranges or confuse ordinary DMA mappings with PMR. */
++static bool rx_vtd_range_programmed(struct intel_iommu *iommu,
++				    phys_addr_t start, phys_addr_t bytes,
++				    unsigned long granule)
++{
++	u32 version, pmen;
++	u64 base, limit, low_base, low_limit;
++
++	lockdep_assert_held(&iommu->register_lock);
++	version = readl(iommu->reg + DMAR_VER_REG);
++	if (version == U32_MAX || DMAR_VER_MAJOR(version) < 2 ||
++	    !cap_phmr(iommu->cap) ||
++	    !cap_read_drain(iommu->cap) || !cap_write_drain(iommu->cap))
++		return false;
++
++	pmen = readl(iommu->reg + DMAR_PMEN_REG);
++	if (pmen == U32_MAX ||
++	    (pmen & (DMA_PMEN_EPM | DMA_PMEN_PRS)) != (DMA_PMEN_EPM | DMA_PMEN_PRS))
++		return false;
++
++	if (cap_plmr(iommu->cap)) {
++		low_base = readl(iommu->reg + DMAR_PLMBASE_REG);
++		low_limit = readl(iommu->reg + DMAR_PLMLIMIT_REG);
++		if (low_base == U32_MAX || low_limit == U32_MAX ||
++		    low_base <= low_limit)
++			return false;  /* Do not retain an unrelated low PMR. */
++	}
++
++	base = dmar_readq(iommu->reg + DMAR_PHMBASE_REG);
++	limit = dmar_readq(iommu->reg + DMAR_PHMLIMIT_REG);
++	/* Insist that no unrelated RAM is blocked by the preserved range. */
++	return rx_vtd_pmr_extent_matches(start, bytes, granule, base, limit);
++}
++
++bool rx_vtd_pmr_preserve_locked(struct intel_iommu *iommu)
++{
++	phys_addr_t start, bytes;
++	unsigned long granule;
++
++	lockdep_assert_held(&iommu->register_lock);
++	/* Once a protected region is adopted, never disable it in this boot.
++	 * Keep it even if a later read detects invalid hardware state. */
++	if (iommu->rx_pmr_preserved)
++		return true;
++	if (!rx_vtd_reserve(&start, &bytes, &granule) ||
++	    !rx_vtd_range_programmed(iommu, start, bytes, granule))
++		return false;
++	iommu->rx_pmr_preserved = true;
++	return true;
++}
++
++bool rx_vtd_pmr_blocks_hotplug(void)
++{
++	lockdep_assert_held_write(&dmar_global_lock);
++	return rx_vtd_pins != 0;
++}
++
++static int rx_vtd_audit_locked(phys_addr_t start, size_t bytes)
++{
++	struct dmar_drhd_unit *drhd;
++	struct intel_iommu *iommu;
++	phys_addr_t base, len, last;
++	unsigned long flags, granule;
++	unsigned int full_segments = 0;
++	bool ready;
++	u32 status;
++
++	lockdep_assert_held_write(&dmar_global_lock);
++	if (!READ_ONCE(intel_iommu_enabled) || !bytes ||
++	    !rx_vtd_reserve(&base, &len, &granule) ||
++	    check_add_overflow(base, len - 1, &last) ||
++	    start < base || start > last || bytes - 1 > last - start)
++		return -EOPNOTSUPP;
++
++	/* Candidate scope: one verified PCI segment; all DRHDs must be
++	 * active, including engines with device-specific scopes. */
++	for_each_iommu(iommu, drhd) {
++		if (!iommu || !iommu->reg || drhd->ignored || drhd->segment)
++			return -EOPNOTSUPP;
++		if (drhd->include_all)
++			full_segments++;
++		raw_spin_lock_irqsave(&iommu->register_lock, flags);
++		status = readl(iommu->reg + DMAR_GSTS_REG);
++		ready = status != U32_MAX && (status & DMA_GSTS_TES) &&
++			iommu->rx_pmr_preserved &&
++			rx_vtd_range_programmed(iommu, base, len, granule);
++		raw_spin_unlock_irqrestore(&iommu->register_lock, flags);
++		if (!ready)
++			return -EOPNOTSUPP;
++	}
++	return full_segments == 1 ? 0 : -EOPNOTSUPP;
++}
++
++int rx_dma_platform_pin(phys_addr_t start, size_t bytes)
++{
++	int ret;
++
++	down_write(&dmar_global_lock);
++	ret = rx_vtd_audit_locked(start, bytes);
++	if (!ret) {
++		if (rx_vtd_pins == UINT_MAX)
++			ret = -EOVERFLOW;
++		else
++			rx_vtd_pins++;
++	}
++	up_write(&dmar_global_lock);
++	return ret;
++}
++
++int rx_dma_platform_unpin(phys_addr_t start, size_t bytes)
++{
++	int ret;
++
++	down_write(&dmar_global_lock);
++	ret = rx_vtd_pins ? rx_vtd_audit_locked(start, bytes) : -EINVAL;
++	if (!ret)
++		rx_vtd_pins--;
++	/* A failed check keeps both the range and topology held. */
++	up_write(&dmar_global_lock);
++	return ret;
++}
+diff --git a/drivers/iommu/intel/rx-vtd-pmr.h b/drivers/iommu/intel/rx-vtd-pmr.h
+new file mode 100644
+index 0000000..36d6265
+--- /dev/null
++++ b/drivers/iommu/intel/rx-vtd-pmr.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _INTEL_RX_VTD_PMR_H
++#define _INTEL_RX_VTD_PMR_H
++#include <linux/types.h>
++
++struct intel_iommu;
++
++#ifdef CONFIG_INTEL_IOMMU_RX_DMA_PMR
++/*
++ * Board-specific, built-in platform proof. Return the PMR register granule
++ * only for an audited CPU, chipset and firmware combination: DRHD coverage
++ * for every ingress, no coherent/cross-fabric bypass, fixed remapper topology
++ * while pinned, and no firmware writing PMR after hand-off.
++ * The hook is called with IRQs disabled; return an immutable value without
++ * sleeping. A boot parameter, DMI string alone or DMAR opt-in flag is not proof.
++ */
++unsigned long rx_vtd_pmr_platform_granule(void);
++bool rx_vtd_pmr_preserve_locked(struct intel_iommu *iommu);
++bool rx_vtd_pmr_blocks_hotplug(void);
++#else
++static inline bool rx_vtd_pmr_preserve_locked(struct intel_iommu *iommu)
++{
++	return false;
++}
++static inline bool rx_vtd_pmr_blocks_hotplug(void)
++{
++	return false;
++}
++#endif
++#endif
