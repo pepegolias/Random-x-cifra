@@ -1,0 +1,401 @@
+diff --git a/drivers/iommu/Kconfig b/drivers/iommu/Kconfig
+index e301cee..1c63617 100644
+--- a/drivers/iommu/Kconfig
++++ b/drivers/iommu/Kconfig
+@@ -34,6 +34,14 @@ config IOMMU_RX_POOL
+ 	  The generic streaming DMA entries and SWIOTLB single-buffer entry
+ 	  also reject new requests covering this reservation.
+ 
++config IOMMU_RX_DMA_LEASE
++	bool "RandomX-Cifra reserved DMA lease device"
++	depends on IOMMU_RX_POOL && X86_64 && !UML
++	help
++	  Manage exclusive userspace leases over an early reserved RAM range.
++	  The generic implementation refuses all leases. A platform backend
++	  establishing continuous exclusion is required to make it usable.
++
+ config IOMMU_RX_POOL_KUNIT_TEST
+ 	bool "Test RandomX-Cifra reserved-memory mapping veto"
+ 	depends on KUNIT && HAS_DMA
+diff --git a/drivers/iommu/Makefile b/drivers/iommu/Makefile
+index 28a7c2c..c0d2c48 100644
+--- a/drivers/iommu/Makefile
++++ b/drivers/iommu/Makefile
+@@ -31,3 +31,5 @@ obj-$(CONFIG_IOMMU_SVA) += iommu-sva.o
+ obj-$(CONFIG_IOMMU_IOPF) += io-pgfault.o
+ obj-$(CONFIG_SPRD_IOMMU) += sprd-iommu.o
+ obj-$(CONFIG_APPLE_DART) += apple-dart.o
++
++obj-$(CONFIG_IOMMU_RX_DMA_LEASE) += rx-dma-lease.o
+diff --git a/drivers/iommu/rx-dma-lease.c b/drivers/iommu/rx-dma-lease.c
+new file mode 100644
+index 0000000..0076d95
+--- /dev/null
++++ b/drivers/iommu/rx-dma-lease.c
+@@ -0,0 +1,315 @@
++// SPDX-License-Identifier: GPL-2.0
++#include <linux/bitmap.h>
++#include <linux/fs.h>
++#include <linux/highmem.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/memblock.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/mutex.h>
++#include <linux/overflow.h>
++#include <linux/random.h>
++#include <linux/rx-dma-platform.h>
++#include <linux/sched/mm.h>
++#include <linux/slab.h>
++#include <linux/suspend.h>
++#include <linux/uaccess.h>
++#include <uapi/linux/rx_dma_pool.h>
++
++static unsigned long *rx_dma_busy __ro_after_init;
++static unsigned int rx_dma_pages __ro_after_init;
++static phys_addr_t rx_dma_start __ro_after_init;
++static DEFINE_MUTEX(rx_dma_bitmap_lock);
++static DEFINE_MUTEX(rx_dma_pm_lock);
++static unsigned int rx_dma_pinned;
++static bool rx_dma_pm_transition;
++
++static int rx_dma_pm_event(struct notifier_block *nb, unsigned long event, void *unused)
++{
++	int result = NOTIFY_OK;
++
++	mutex_lock(&rx_dma_pm_lock);
++	switch (event) {
++	case PM_SUSPEND_PREPARE:
++	case PM_HIBERNATION_PREPARE:
++	case PM_RESTORE_PREPARE:
++		if (rx_dma_pinned)
++			result = NOTIFY_BAD;
++		else
++			rx_dma_pm_transition = true;
++		break;
++	case PM_POST_SUSPEND:
++	case PM_POST_HIBERNATION:
++	case PM_POST_RESTORE:
++		rx_dma_pm_transition = false;
++		break;
++	default:
++		result = NOTIFY_DONE;
++	}
++	mutex_unlock(&rx_dma_pm_lock);
++	return result;
++}
++
++static struct notifier_block rx_dma_pm_notifier = {
++	.notifier_call = rx_dma_pm_event,
++	.priority = INT_MAX,
++};
++
++struct rx_dma_lease {
++	struct mutex lock;
++	struct mm_struct *owner;
++	unsigned int first, pages;
++	bool mapped;
++};
++
++/* None of the generic IOMMU mapping hooks can attest this policy. A concrete
++ * platform implementation must override both hooks. No boot/module parameter
++ * or userspace assertion can enable certification. */
++int __weak rx_dma_platform_pin(phys_addr_t start, size_t bytes)
++{
++	return -EOPNOTSUPP;
++}
++
++int __weak rx_dma_platform_unpin(phys_addr_t start, size_t bytes)
++{
++	return -EOPNOTSUPP;
++}
++
++static phys_addr_t rx_dma_address(unsigned int index)
++{
++	return rx_dma_start + ((phys_addr_t)index << PAGE_SHIFT);
++}
++
++static size_t rx_dma_size(const struct rx_dma_lease *lease)
++{
++	return (size_t)lease->pages << PAGE_SHIFT;
++}
++
++static void rx_dma_wipe(const struct rx_dma_lease *lease)
++{
++	unsigned int i;
++
++	/* The range was verified to consist of linearly mapped, reserved RAM.
++	 * No user mapping exists during either pass. The CRNG was ready before
++	 * the lease was published. Both complete passes are mandatory. */
++	for (i = 0; i < lease->pages; i++) {
++		get_random_bytes(phys_to_virt(rx_dma_address(lease->first + i)),
++				 PAGE_SIZE);
++		cond_resched();
++	}
++	for (i = 0; i < lease->pages; i++) {
++		memzero_explicit(phys_to_virt(rx_dma_address(lease->first + i)),
++				 PAGE_SIZE);
++		cond_resched();
++	}
++}
++
++static void rx_dma_clear(const struct rx_dma_lease *lease)
++{
++	mutex_lock(&rx_dma_bitmap_lock);
++	bitmap_clear(rx_dma_busy, lease->first, lease->pages);
++	mutex_unlock(&rx_dma_bitmap_lock);
++}
++
++static void rx_dma_return(struct rx_dma_lease *lease)
++{
++	if (!lease->pages)
++		return;
++
++	rx_dma_wipe(lease);
++	mutex_lock(&rx_dma_pm_lock);
++	if (!rx_dma_platform_unpin(rx_dma_address(lease->first), rx_dma_size(lease))) {
++		rx_dma_pinned--;
++		mutex_unlock(&rx_dma_pm_lock);
++		rx_dma_clear(lease);
++	} else {
++		mutex_unlock(&rx_dma_pm_lock);
++		pr_err_ratelimited("rxcifra-dma: lease quarantined after unpin failure\n");
++	}
++	lease->pages = 0;
++}
++
++static int rx_dma_open(struct inode *inode, struct file *file)
++{
++	struct rx_dma_lease *lease;
++
++	if (!current->mm)
++		return -EINVAL;
++	lease = kzalloc(sizeof(*lease), GFP_KERNEL);
++	if (!lease)
++		return -ENOMEM;
++	mutex_init(&lease->lock);
++	lease->owner = current->mm;
++	mmgrab(lease->owner);
++	file->private_data = lease;
++	return nonseekable_open(inode, file);
++}
++
++static long rx_dma_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct rx_dma_lease *lease = file->private_data;
++	struct rx_dma_pool_request req;
++	void __user *user = (void __user *)arg;
++	unsigned long first;
++	unsigned int pages;
++	int ret;
++
++	if (cmd != RX_DMA_POOL_ACQUIRE)
++		return -ENOTTY;
++	if (lease->owner != current->mm)
++		return -EPERM;
++	if (copy_from_user(&req, user, sizeof(req)))
++		return -EFAULT;
++	if (req.abi != RX_DMA_POOL_ABI || req.properties ||
++	    !req.bytes || !IS_ALIGNED(req.bytes, PAGE_SIZE) ||
++	    req.bytes > ((u64)rx_dma_pages << PAGE_SHIFT))
++		return -EINVAL;
++
++	pages = req.bytes >> PAGE_SHIFT;
++	ret = wait_for_random_bytes();
++	if (ret)
++		return ret;
++	mutex_lock(&lease->lock);
++	if (lease->pages) {
++		ret = -EBUSY;
++		goto unlock;
++	}
++	mutex_lock(&rx_dma_bitmap_lock);
++	first = bitmap_find_next_zero_area(rx_dma_busy, rx_dma_pages, 0,
++					   pages, 0);
++	if (first >= rx_dma_pages || pages > rx_dma_pages - first) {
++		mutex_unlock(&rx_dma_bitmap_lock);
++		ret = -ENOSPC;
++		goto unlock;
++	}
++	bitmap_set(rx_dma_busy, first, pages);
++	mutex_unlock(&rx_dma_bitmap_lock);
++	lease->first = first;
++	lease->pages = pages;
++
++	mutex_lock(&rx_dma_pm_lock);
++	if (rx_dma_pm_transition)
++		ret = -EBUSY;
++	else
++		ret = rx_dma_platform_pin(rx_dma_address(lease->first), rx_dma_size(lease));
++	if (!ret)
++		rx_dma_pinned++;
++	mutex_unlock(&rx_dma_pm_lock);
++	if (ret) {
++		rx_dma_clear(lease);
++		lease->pages = 0;
++		goto unlock;
++	}
++	rx_dma_wipe(lease); /* Never publish residual bytes from any prior owner. */
++	req.properties = RX_DMA_POOL_CONTINUOUS;
++	if (copy_to_user(user, &req, sizeof(req))) {
++		rx_dma_return(lease);
++		ret = -EFAULT;
++	}
++unlock:
++	mutex_unlock(&lease->lock);
++	return ret;
++}
++
++static int rx_dma_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	struct rx_dma_lease *lease = file->private_data;
++	int ret = -EINVAL;
++
++	if (lease->owner != current->mm || vma->vm_mm != lease->owner)
++		return -EPERM;
++	/* mmap_lock is already held. Never copy user data while holding the
++	 * lease mutex in this path (the ioctl also accesses userspace). */
++	if (!mutex_trylock(&lease->lock))
++		return -EBUSY;
++	if (!lease->pages || lease->mapped || vma->vm_pgoff ||
++	    vma->vm_end - vma->vm_start != rx_dma_size(lease) ||
++	    (vma->vm_flags & (VM_READ | VM_WRITE | VM_SHARED | VM_EXEC)) !=
++	    (VM_READ | VM_WRITE | VM_SHARED))
++		goto unlock;
++
++	vm_flags_clear(vma, VM_MAYEXEC);
++	vm_flags_set(vma, VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND |
++			  VM_NOHUGEPAGE | VM_IO);
++	ret = remap_pfn_range(vma, vma->vm_start,
++			      PHYS_PFN(rx_dma_address(lease->first)),
++			      rx_dma_size(lease), vma->vm_page_prot);
++	if (!ret)
++		lease->mapped = true; /* One publication for this file lifetime. */
++unlock:
++	mutex_unlock(&lease->lock);
++	return ret;
++}
++
++static int rx_dma_release(struct inode *inode, struct file *file)
++{
++	struct rx_dma_lease *lease = file->private_data;
++
++	/* The final file ref is after every VMA ref, even on process exit.
++	 * Keep the platform policy pinned through both erasure passes. */
++	rx_dma_return(lease);
++	mmdrop(lease->owner);
++	kfree(lease);
++	return 0;
++}
++
++static const struct file_operations rx_dma_fops = {
++	.owner = THIS_MODULE,
++	.open = rx_dma_open,
++	.unlocked_ioctl = rx_dma_ioctl,
++#ifdef CONFIG_COMPAT
++	.compat_ioctl = compat_ptr_ioctl,
++#endif
++	.mmap = rx_dma_mmap,
++	.release = rx_dma_release,
++};
++
++static struct miscdevice rx_dma_device = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "rxcifra-dma",
++	.fops = &rx_dma_fops,
++	.mode = 0600,
++};
++
++static int __init rx_dma_lease_init(void)
++{
++	phys_addr_t base, len, last, pos;
++	unsigned int pages;
++	int ret;
++
++	if (PAGE_SIZE != 4096 ||
++	    !reserve_mem_find_by_name("rxcifra", &base, &len))
++		return 0;
++	if (!len || !IS_ALIGNED(base, PAGE_SIZE) || !IS_ALIGNED(len, PAGE_SIZE) ||
++	    check_add_overflow(base, len - 1, &last) ||
++	    len >> PAGE_SHIFT > INT_MAX)
++		return -EINVAL;
++	for (pos = base; ; pos += PAGE_SIZE) {
++		if (!pfn_valid(PHYS_PFN(pos)) ||
++		    !virt_addr_valid(phys_to_virt(pos)) ||
++		    !PageReserved(pfn_to_page(PHYS_PFN(pos))))
++			return -EINVAL;
++		if (PHYS_PFN(pos) == PHYS_PFN(last))
++			break;
++	}
++
++	pages = len >> PAGE_SHIFT;
++	rx_dma_busy = bitmap_zalloc(pages, GFP_KERNEL);
++	if (!rx_dma_busy)
++		return -ENOMEM;
++	rx_dma_start = base;
++	rx_dma_pages = pages;
++	ret = register_pm_notifier(&rx_dma_pm_notifier);
++	if (ret)
++		goto free_bitmap;
++	ret = misc_register(&rx_dma_device);
++	if (!ret)
++		return 0;
++	unregister_pm_notifier(&rx_dma_pm_notifier);
++free_bitmap:
++	bitmap_free(rx_dma_busy);
++	rx_dma_busy = NULL;
++	return ret;
++}
++device_initcall(rx_dma_lease_init);
+diff --git a/include/linux/rx-dma-platform.h b/include/linux/rx-dma-platform.h
+new file mode 100644
+index 0000000..e85112d
+--- /dev/null
++++ b/include/linux/rx-dma-platform.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_RX_DMA_PLATFORM_H
++#define _LINUX_RX_DMA_PLATFORM_H
++#include <linux/types.h>
++
++/*
++ * Success must pin a deny policy for the whole byte interval, across every
++ * active and activatable DMA route. Drain translations before returning zero.
++ * Until unpin, reject any reset, suspend, hotplug, policy or topology change
++ * capable of lifting that deny policy before it takes effect. A sysfs result,
++ * the boot reservation or a mapping veto is not sufficient. Failed pin must
++ * leave no partial capability. Failed unpin leaves the interval permanently
++ * quarantined for this boot. Both functions may sleep.
++ */
++int rx_dma_platform_pin(phys_addr_t start, size_t bytes);
++int rx_dma_platform_unpin(phys_addr_t start, size_t bytes);
++#endif
+diff --git a/include/uapi/linux/rx_dma_pool.h b/include/uapi/linux/rx_dma_pool.h
+new file mode 100644
+index 0000000..914d7a7
+--- /dev/null
++++ b/include/uapi/linux/rx_dma_pool.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: BSD-3-Clause OR GPL-2.0 WITH Linux-syscall-note */
++#ifndef RX_DMA_POOL_UAPI_H
++#define RX_DMA_POOL_UAPI_H
++
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++#define RX_DMA_POOL_DEVICE "/dev/rxcifra-dma"
++#define RX_DMA_POOL_ABI 1U
++#define RX_DMA_POOL_CONTINUOUS 1U
++
++/* Acquisition succeeds only after the kernel established continuous DMA
++ * exclusion. No userspace flags, boot reservation or fixture can assert it. */
++struct rx_dma_pool_request {
++    __u64 bytes;
++    __u32 abi;
++    __u32 properties; /* zero in, RX_DMA_POOL_CONTINUOUS on success */
++};
++
++#define RX_DMA_POOL_ACQUIRE _IOWR('X', 0x38, struct rx_dma_pool_request)
++
++#endif

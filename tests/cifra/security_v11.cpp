@@ -347,3 +347,11 @@ extern "C" cifra::tpm::Counter __wrap__ZN5cifra3tpm21next_hardware_counterEv(){
 
 // CPU-only pool entry point shares this fixture's synthetic allocator.
 extern "C" void* __wrap_rx_secure_alloc_secret(size_t n) { return __wrap_rx_secure_alloc(n); }
+
+// Test-only provider: synthetic MEMLOCK and monitor are not production proof.
+extern "C" void* __wrap_rx_dma_reservation_acquire(size_t n) {
+    return __wrap_rx_secure_alloc(n);
+}
+extern "C" void __wrap_rx_dma_reservation_release(void* p, size_t) {
+    rx_secure_free(p);
+}

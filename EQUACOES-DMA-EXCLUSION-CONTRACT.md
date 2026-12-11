@@ -1,11 +1,11 @@
 # Contrato de exclusão DMA da proposta #38.R3
 
-Estado em 09/12/2026: o patch para Linux 6.12 veda novos mapeamentos da
-reserva física em caminhos identificados do IOMMU, da API de DMA e do
-SWIOTLB. A aplicação ainda aloca
-o pool da KDF por seu mecanismo anterior. A garantia global abaixo permanece
-pendente. O restante do contrato descreve o que um provedor completo precisa
-demonstrar antes de admitir a KDF.
+Estado do candidato: os vetos do Linux 6.12 interceptam novos mapas em
+caminhos identificados do IOMMU, da API de DMA e do SWIOTLB. Há uma ABI de
+reserva e o aplicativo a exige para as duas matrizes. O backend genérico
+nega empréstimos. Existe um backend Intel de adoção de PMR alto, ainda
+sem uma placa e firmware qualificados para atestar a garantia global.
+Validação em hardware permanece registrada separadamente.
 
 ## Admissão de novas solicitações de DMA
 
@@ -128,9 +128,9 @@ confirmação de limpeza.
 | --- | --- | --- |
 | `platform_dma.cpp::inspect_dma/evaluate_dma` | Inspeção da política visível em sysfs | Relação entre (P_a), todos os domínios e traduções no hardware |
 | `secure_memory.c::verify_secret_mapping` | Flags da VMA e recusa GUP com controle positivo | Inventário/revogação de mapas e invalidações IOMMU/ATS |
-| `secure_memory.c::rx_secure_alloc_secret` | Alocação secretmem; nenhum fallback comum | Transição kernel `PREPARING → PROTECTED` de R3 |
-| `memory_pool.cpp::Operation::borrow/give_back` | Empréstimo do pool e limpeza cooperativa | Lease kernel associado à alocação física e aliases |
-| `secure_memory.c::rx_secure_free` | Limpeza CPU antes de `munmap` no caminho normal | Limpeza kernel e quarentena em morte/falhas do processo |
+| `secure_memory.c::rx_dma_reservation_acquire` | Admissão recusada sem ioctl, garantia declarada pelo kernel e propriedades de VMA | Backend de plataforma que prove a exclusão |
+| `memory_pool.cpp::Operation::borrow/give_back` | Empréstimo exato, verificação cooperativa e limpeza antes de reutilizar | Impedir toda exposição física durante o empréstimo |
+| `drivers/iommu/rx-dma-lease.c::rx_dma_release` | Limpeza no último ref e quarentena no erro de liberação do backend | Garantia física depende do provedor durante todo o ciclo |
 
 As equações da KDF, custo Argon2id, TPM2, bytes de entrada e inversas não
 mudam com este contrato operacional. Ele acrescenta uma condição de

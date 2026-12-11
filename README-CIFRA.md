@@ -8,6 +8,12 @@ a reconciliação com seus bytes e checkpoint permanece pendente.
 O texto abaixo documenta o pacote-base e seus resultados históricos, não os
 testes desta revisão. As equações adicionais estão em equacoes-cifra-review-34-38.md.
 
+## Implantação da proposta #38
+
+Veja [Implantação e aceitação da proteção DMA](DEPLOYMENT-DMA.md).
+As checagens de plataforma e de eventos não atestam exclusão física
+da memória Argon2id. A versão atual não atende integralmente à proposta #38.
+
 ## Documentação original do pacote-base 15.1.0, proposta #04
 
 Leia VALIDACAO.md, TPM-COUNTER.md e equacoes-cifra-v0.17.md.

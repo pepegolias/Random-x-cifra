@@ -23,6 +23,9 @@ void* rx_secure_alloc(size_t size);
  * Never pass this pointer to a system call as an input or output buffer.
  * Mapping is locked by the kernel, not inherited across fork, freed normally. */
 void* rx_secure_alloc_secret(size_t size);
+/* R3: never fall back to CPU-only memory. Exact page-multiple extent. */
+void* rx_dma_reservation_acquire(size_t bytes);
+void rx_dma_reservation_release(void* memory, size_t bytes);
 void rx_secure_free(void* memory);
 int rx_secure_protect(void* memory, size_t size);
 void rx_secure_random(void* memory, size_t size);
