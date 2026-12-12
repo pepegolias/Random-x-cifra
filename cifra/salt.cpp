@@ -1,9 +1,11 @@
 #include "direct_syscalls.h"
 #include "salt.hpp"
 #include "salt_clock.hpp"
+#include "instance_entropy.hpp"
+#include "signed_seed.hpp"
 #include "hardware_counter.hpp"
 #include "blake2/blake2.h"
-#include <sys/random.h>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <stdexcept>
@@ -45,21 +47,46 @@ Salt unwrap_salt(const WrappedSalt& input,const rxsecure::Split& pepper) {
 }
 Salt hybrid_salt(const Salt& input,uint32_t day,uint32_t group,uint32_t user,
                  uint32_t sequence,bool salt_file) {
+    // POSIX fork children must exec; use the existing memory security gate
+    // before any salt side effect. VM generation and entropy are never cached.
+    rxsecure::require();
+    using GenerationId=std::array<uint8_t,RX_SALT_VM_ID_BYTES>;
+    GenerationId generation{};
+    const int kind=rx_salt_generation_id(generation.data());
+    if(kind!=0 && kind!=1)
+        throw std::runtime_error("Salt: geracao da VM nao verificada");
+    const auto check_generation=[&] {
+        GenerationId observed{};
+        if(rx_salt_generation_id(observed.data())!=kind || observed!=generation)
+            throw std::runtime_error("Salt: geracao mudou ou deixou de ser verificavel");
+    };
+
     const auto clock_before=detail::sample_salt_clocks();
-    rxsecure::Array<uint8_t,32> os{};
+    rxsecure::Array<uint8_t,64> os{};
     size_t done=0;
     while(done<os.size()) {
-        ssize_t n=rx_direct_getrandom(os.data()+done,os.size()-done,GRND_NONBLOCK);
+        ssize_t n=rx_salt_read_entropy(os.data()+done,os.size()-done);
         if(n<0 && errno==EINTR)continue;
         if(n<=0 || size_t(n)>os.size()-done)
             throw std::runtime_error("Salt: CSPRNG local indisponivel ou nao inicializado");
         done+=size_t(n);
     }
-    const char* domain=salt_file?"RXC/SALT/file/v1":"RXC/SALT/storage/v1";
-    // All variable-purpose values have fixed widths; domain is NUL delimited.
+    check_generation(); // Reject a restore during RNG collection before TPM use.
+    signed_seed::Seed extra{};
+    const bool have_signed_seed=kind==1 && rx_salt_signed_seed(generation,extra);
+    if(have_signed_seed) check_generation(); // A restore during I/O invalidates the response.
+    const char* domain=salt_file?"RXC/SALT/file/v2":"RXC/SALT/storage/v2";
+    // The VM identifier is diversification, not secret or credited entropy.
     rxsecure::Bytes material(domain,domain+std::strlen(domain)+1);
+    material.push_back(uint8_t(kind));
+    material.insert(material.end(),generation.begin(),generation.end());
     material.insert(material.end(),input.begin(),input.end());
     material.insert(material.end(),os.begin(),os.end());
+    if(have_signed_seed) {
+        const char seed_domain[]="RXC/SALT/HOST-ED25519/v1";
+        material.insert(material.end(),seed_domain,seed_domain+sizeof(seed_domain));
+        material.insert(material.end(),extra.begin(),extra.end());
+    }
     for(uint32_t v:{day,group,user,sequence})
         for(unsigned j=0;j<4;++j)material.push_back(uint8_t(v>>(8*j)));
     const auto hardware=tpm::next_hardware_counter();
@@ -82,6 +109,7 @@ Salt hybrid_salt(const Salt& input,uint32_t day,uint32_t group,uint32_t user,
         if(blake2b(out.data()+64*i,64,material.data(),material.size(),nullptr,0))
             throw std::runtime_error("Salt: derivacao BLAKE2b falhou");
     }
+    check_generation(); // Do not return a salt observed across generations.
     return out;
 }
 }
