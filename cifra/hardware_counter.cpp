@@ -92,15 +92,89 @@ Config parse_config(const char* index,const char* name){
     for(size_t i=0;i<34;++i){int a=nibble(name[2*i]),b=nibble(name[2*i+1]);require(a>=0&&b>=0);c.name[i]=uint8_t(a*16+b);}
     require(c.name[0]==0&&c.name[1]==0x0b);return c;
 }
-uint64_t increment_checked(Transport& io,const Config& c){
-    verify_public(io,c);uint64_t before=read_counter(io,c);
+namespace {
+uint64_t increment_expected(Transport& io,const Config& c,const uint64_t* expected){
+    verify_public(io,c);const uint64_t before=read_counter(io,c);
+    if(expected&&before!=*expected)
+        throw std::runtime_error("TPM: estado persistente diverge do contador; nao reinicie");
     require(before!=std::numeric_limits<uint64_t>::max());
     require(exchange(io,command(0x134,c.index,true),true).empty());
-    uint64_t after=read_counter(io,c);require(after==before+1);
+    const uint64_t after=read_counter(io,c);require(after==before+1);
     verify_public(io,c);return after;
+}
+struct Fd {
+    int value;
+    explicit Fd(int fd):value(fd){require(fd>=0);}
+    ~Fd(){close(value);}
+    Fd(const Fd&)=delete;Fd& operator=(const Fd&)=delete;
+};
+constexpr char ledger_magic[]="RXTPM013";
+constexpr size_t prefix_bytes=8+34, max_ledger=64*1024*1024;
+void private_lock(const Fd& fd,struct stat& st){
+    require(!fstat(fd.value,&st)&&S_ISREG(st.st_mode)&&st.st_uid==geteuid()&&
+            !(st.st_mode&077)&&st.st_nlink==1&& !flock(fd.value,LOCK_EX|LOCK_NB));
+    require(!fstat(fd.value,&st));
+}
+void transfer(int fd,uint8_t* buffer,size_t size,off_t at,bool writing){
+    size_t done=0;
+    while(done<size){
+        const auto n=writing?pwrite(fd,buffer+done,size-done,at+off_t(done)):
+                             pread(fd,buffer+done,size-done,at+off_t(done));
+        if(n<0&&errno==EINTR)continue;
+        require(n>0);done+=size_t(n);
+    }
+}
+std::array<uint8_t,8> serialize_counter(uint64_t v){
+    std::array<uint8_t,8> bytes{};
+    for(unsigned i=0;i<bytes.size();++i)bytes[i]=uint8_t(v>>(56-i*8));
+    return bytes;
+}
+void require_path(const char* path) {
+    if(!path||path[0]!='/'||!path[1])
+        throw std::runtime_error("TPM: configure RXC_TPM_COUNTER_STATE e cadastre o estado");
+}
+}
+uint64_t increment_checked(Transport& io,const Config& c){return increment_expected(io,c,nullptr);}
+void initialize_counter_state(Transport& io,const Config& c,const char* path){
+    require_path(path);
+    const std::string full(path);
+    const auto parent=full.substr(0,full.rfind('/')?full.rfind('/'):1);
+    Fd dir(open(parent.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
+    Fd f(open(path,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600));
+    struct stat st{};private_lock(f,st);
+    verify_public(io,c);
+    auto tail=serialize_counter(read_counter(io,c));
+    std::array<uint8_t,prefix_bytes> header{};
+    std::copy_n(ledger_magic,8,header.begin());
+    std::copy(c.name.begin(),c.name.end(),header.begin()+8);
+    transfer(f.value,header.data(),header.size(),0,true);
+    transfer(f.value,tail.data(),tail.size(),header.size(),true);
+    require(!fsync(f.value)&&!fsync(dir.value));
+}
+Counter reserve_counter(Transport& io,const Config& c,const char* path){
+    require_path(path);
+    Fd f(open(path,O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
+    struct stat st{};private_lock(f,st);
+    require(st.st_size>=off_t(prefix_bytes+8)&&st.st_size<=off_t(max_ledger-8)&&
+            (st.st_size-off_t(prefix_bytes))%8==0);
+    std::array<uint8_t,prefix_bytes> header{};
+    transfer(f.value,header.data(),header.size(),0,false);
+    require(!memcmp(header.data(),ledger_magic,8)&&std::equal(c.name.begin(),c.name.end(),header.begin()+8));
+    std::array<uint8_t,8> tail{};
+    transfer(f.value,tail.data(),tail.size(),st.st_size-8,false);
+    uint64_t expected=0;for(auto b:tail)expected=(expected<<8)|b;
+    const uint64_t current=increment_expected(io,c,&expected);
+    auto encoded=serialize_counter(current);
+    transfer(f.value,encoded.data(),encoded.size(),st.st_size,true);
+    require(!fsync(f.value));
+    return {c.name,current};
 }
 Counter next_hardware_counter(){
     Config c=parse_config(std::getenv("RXC_TPM_NV_INDEX"),std::getenv("RXC_TPM_NV_NAME"));
-    Device io;Counter out{c.name,increment_checked(io,c)};return out;
+    Device io;return reserve_counter(io,c,std::getenv("RXC_TPM_COUNTER_STATE"));
+}
+void enroll_counter_state(){
+    Config c=parse_config(std::getenv("RXC_TPM_NV_INDEX"),std::getenv("RXC_TPM_NV_NAME"));
+    Device io;initialize_counter_state(io,c,std::getenv("RXC_TPM_COUNTER_STATE"));
 }
 }}

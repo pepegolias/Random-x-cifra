@@ -1035,3 +1035,121 @@ o monitor coordenador. As barreiras de x86-64 e a política de
 especulação do kernel não entram em H0, G, KDK nem no envelope.
 Falhas de admissão ou mudança observada de topologia recusam a
 operação sem devolver a matriz.
+
+## Adenda #10 — cadeia de sessão em memória
+
+Seja \(Q\) a raiz de 64 bytes obtida com o Argon2id completo após
+autenticar o identificador público \(I\) e provisionar uma entrada
+secreta compartilhada. Para cada direção \(d\) e intervalo \(N\), use
+\(C(\ell,n)=\ell\parallel I\parallel d\parallel BE32(N)\parallel BE64(n)\).
+Apenas o papel local (enviar/receber) fica fora da derivação, permitindo
+que as duas pontas da mesma direção concordem.
+
+Defina \(H_k(x)=\operatorname{HMAC\text{-}SHA512}_k(x)\). A raiz
+inicial é \(R_0=H_Q(C(\texttt{RXC/SESSION/INIT/v1},0))\).
+O material de uso único e o sucessor do passo \(n\) são:
+\[
+P_n=H_{R_n}(\texttt{payload}),\qquad
+R_{n+1}=H_{R_n}(\texttt{advance}).
+\]
+
+O pacote usa AES-256-GCM com os primeiros 32 bytes de \(P_n\), nonce
+\(0^{32}\parallel BE64(n)\) e AAD
+\(C(\texttt{RXC/SESSION/DATA/v1},n)\). A raiz anterior é limpa no
+avanço. Só a primeira abertura autenticada do próximo pacote avança o
+receptor; o emissor não recupera um contador consumido. Não há wrap.
+
+Após \(N\) pacotes sob a última renovação, obtenha a nova raiz
+\(Q'\) com Argon2id completo usando segredo fresco independente.
+No contador corrente \(n\), a renovação instala
+\[
+R'_n=H_{Q'}(H_{R_n}(C(\texttt{RXC/SESSION/REFRESH/v1},n))).
+\]
+A renovação não modifica \(n\). O salt do Argon2id de sessão segue a
+mesma codificação \(C\), com rótulo `RXC/SESSION/ARGON2ID/v1` e os
+campos direção e intervalo em zero. A cadeia não altera a KDF ou o
+envelope dos arquivos arquiváveis. Não há recuperação automática de
+comprometimento sem uma fonte fresca compartilhada por outro canal
+autenticado e confidencial.
+
+## Adenda #11 — invólucro opaco para arquivos RXCIFR15
+
+Para capacidade pública \(c\), defina \(t=c+24\). O volume contém
+salt aleatório \(S\) de 32 bytes, seguido de oito registros de
+\(t\) bytes. Inicialize todo o volume com CSPRNG. Para cada credencial
+\(P\), derive \(Q\) de 64 bytes com Argon2id do perfil completo e
+segredo do host, usando salt
+\(\texttt{RXC/OPAQUE/ARGON2ID/v1}\parallel S\).
+Calcule \(L=\operatorname{HMAC\text{-}BLAKE2b}_{Q}
+(\texttt{RXC/OPAQUE/POSITION/v1})\). Use
+\(i=L_0\bmod8\) e \(j=(i+1+(L_1\bmod7))\bmod8\).
+O primeiro arquivo vai em \(i_a\); o segundo vai em \(i_b\), ou em
+\(j_b\) se \(i_b=i_a\).
+
+A chave AEAD é HKDF-Expand do projeto sobre \(Q\), com informação
+\(\texttt{RXC/OPAQUE/AEAD/v1}\) e comprimento de 32 bytes.
+Para um arquivo \(F\) de comprimento \(m\leq c\), o texto do
+registro é \(BE64(m)\parallel F\parallel 0^{8(c-m)}\), autenticado e
+cifrado com AES-GCM. No slot \(s\), use nonce de 12 bytes
+\(0^{88}\parallel s\) e dados associados
+\(\texttt{RXC/OPAQUE/RECORD/v1}\parallel S\parallel BE64(t)\parallel s\).
+O tamanho fixo do tag é 16 bytes. A extração aceita exatamente um
+registro autenticado para a credencial. Estes índices e registros não
+mudam o formato ou a matemática interna de um arquivo RXCIFR15.
+
+### Revalidação #05 após o mascaramento da #08
+
+A compressão mascarada processa **quatro** chamadas independentes de
+\(G\) em paralelo com AVX2, usando um vetor de quatro palavras de
+64 bits para cada compartilhamento. Cada palavra recebe seus próprios
+bits aleatórios. As portas booleanas, os carries e produtos parciais
+são calculados por lane SIMD e a etapa diagonal preserva seu
+permutador. O resultado recomposto é igual à referência escalar.
+
+O motor da cifra continua exclusivo Argon2id, com afinidade física
+da #09 e `CLFLUSH` após a metade independente do primeiro passe
+(pass 0, fatia 1). Nem AVX2 nem a limpeza de cache tornam Argon2id
+imune a canais laterais na metade dependente dos dados.
+
+## Adenda #12 — evolução de um verificador de custo
+
+No registro independente `RXCOST01`, cada camada \(i\) codifica idade
+de política \(e_i\), memória \(m_i\), passes \(t_i\) e salt aleatório
+\(S_i\) de 32 bytes. Os campos de política são BE64, BE32 e BE32.
+O domínio do salt da camada é
+\[
+D_i=\texttt{RXC/COST-VERIFIER/LAYER/v1}\parallel
+BE64(e_i)\parallel BE32(m_i)\parallel BE32(t_i)\parallel i\parallel S_i.
+\]
+Para \(X_0\) igual à credencial, calcule
+\(X_{i+1}=\operatorname{Argon2id}_{m_i,t_i,p=4}(X_i, D_i;\pi)\),
+com pepper local \(\pi\) e saída de 64 bytes. O registro guarda
+somente o último \(X\) e os metadados necessários para verificar a
+credencial desde a primeira camada. Uma atualização recebe o último
+\(X\) autenticado como entrada, não a credencial.
+
+O tag de 32 bytes é o prefixo de HMAC-BLAKE2b sobre a codificação
+canônica, com chave derivada por HMAC-BLAKE2b do pepper no domínio
+\(\texttt{RXC/COST-VERIFIER/AUTH/v1}\). Verifique o tag antes de
+executar custos vindos do registro. Época e passes crescem
+estritamente; memória permanece no limite qualificado de 1 GiB.
+O piso local de época é externo ao registro. Não muda a derivação
+nem o formato dos arquivos RXCIFR15.
+
+## Adenda #13 — composição v3 do salt e testemunho do TPM
+
+Mantém-se o CSPRNG do kernel de 64 bytes e adicionam-se 32 bytes
+\(C\) de RDSEED/RDRAND e as amostras de TSC \(T_0<T_1\) em
+uma mesma CPU lógica. Identifique esse bloco no material com
+`RXC/SALT/CPU-SAMPLE/v1`, NUL, \(C\), LE64 de \(T_0\) e LE64
+de \(T_1\). Em VM, o desafio de 32 bytes é BLAKE2b-256 do domínio
+`RXC/SALT/VM-CHALLENGE/v1` com NUL, VMGenID, CSPRNG, \(C\) e
+ambos os TSC em LE64; a seed de resposta é obrigatória e entra no
+bloco assinado da #39. As demais entradas permanecem e são
+processadas pelos 20 blocos BLAKE2b habituais sob domínios v3.
+
+Dado o último valor durável \(W\) e a leitura atual \(H\) do índice
+NV com nome fixado, só prossiga se \(H=W\). Exija que o incremento
+produza \(H+1\) e sincronize o novo testemunho antes de usar
+\(H+1\) no salt. Não interprete TSC como prova de execução nativa
+ou a igualdade de dois estados revertidos como prova de atualidade.

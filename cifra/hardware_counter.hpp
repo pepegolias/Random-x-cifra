@@ -16,4 +16,11 @@ public:
 uint64_t increment_checked(Transport&,const Config&);
 struct Counter { std::array<uint8_t,34> name; uint64_t value; };
 Counter next_hardware_counter();
+void enroll_counter_state();
+Counter reserve_counter(Transport&,const Config&,const char* path);
+void initialize_counter_state(Transport&,const Config&,const char* path);
+void enroll_counter_state();
+// Fixture seam: same authenticated TPM transport and on-disk transaction.
+Counter reserve_counter(Transport&,const Config&,const char* path);
+void initialize_counter_state(Transport&,const Config&,const char* path);
 }}

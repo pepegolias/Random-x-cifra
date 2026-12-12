@@ -8,6 +8,8 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 using namespace cifra::tpm;
 static unsigned checks=0;
 static void check(bool b){++checks;if(!b)throw std::runtime_error("test failed");}
@@ -53,6 +55,23 @@ int main(){try{
     check(parse_config("0x01500016",name).name==c.name);
     for(const char* index:{"1","0x0150001g","0x81500016","0x015000160","-01500016"})reject([&](){parse_config(index,name);});
     reject([&](){parse_config(nullptr,name);});reject([&](){parse_config("0x01500016","000b");});
+    {
+        char tmp[]="/tmp/rx-tpm-ledger-XXXXXX";check(mkdtemp(tmp)!=nullptr);
+        const std::string path=std::string(tmp)+"/counter";
+        auto absent=fixture(c);reject([&](){reserve_counter(absent,c,path.c_str());});check(absent.step==0);
+        auto enroll=fixture(c);initialize_counter_state(enroll,c,path.c_str());check(enroll.step==2);
+        auto duplicate=fixture(c);reject([&](){initialize_counter_state(duplicate,c,path.c_str());});check(duplicate.step==0);
+        auto first=fixture(c);check(reserve_counter(first,c,path.c_str()).value==42&&first.step==5);
+        auto next=fixture(c,42,43);check(reserve_counter(next,c,path.c_str()).value==43);
+        auto rewound_tpm=fixture(c,42,43);reject([&](){reserve_counter(rewound_tpm,c,path.c_str());});
+        check(rewound_tpm.step==2);
+        check(truncate(path.c_str(),42+16)==0);
+        auto rewound_disk=fixture(c,43,44);reject([&](){reserve_counter(rewound_disk,c,path.c_str());});
+        check(rewound_disk.step==2);
+        check(truncate(path.c_str(),42+15)==0);
+        auto torn=fixture(c,43,44);reject([&](){reserve_counter(torn,c,path.c_str());});check(torn.step==0);
+        check(unlink(path.c_str())==0&&rmdir(tmp)==0);
+    }
     unsetenv("RXC_TPM_NV_INDEX");unsetenv("RXC_TPM_NV_NAME");reject([](){next_hardware_counter();});
     std::cout<<"PASS: "<<checks<<" protocol/configuration checks; synthetic TPM replies, no hardware validation\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<" after "<<checks<<" checks\n";return 1;}}

@@ -16,7 +16,8 @@ void exchange(int fd, const PublicKey&, const Generation&, const Challenge&, See
               std::chrono::milliseconds timeout);
 } }
 
-// Returns false only if the optional provider has no configured public key.
+// Returns false only if the provider has no configured public key.
 // Once configured, an unavailable or invalid response prevents salting.
 extern "C" bool rx_salt_signed_seed(const cifra::signed_seed::Generation&,
+                                     const cifra::signed_seed::Challenge&,
                                      cifra::signed_seed::Seed&);

@@ -166,11 +166,9 @@ void exchange(int fd,const PublicKey& key,const Generation& vm,const Challenge& 
     exchange_until(fd,key,vm,challenge,seed,Clock::now()+timeout);
 }
 
-static bool collect(const Generation& vm,Seed& seed) {
+static bool collect(const Generation& vm,const Challenge& challenge,Seed& seed) {
     PublicKey key{};
     if(!load_key(key))return false;
-    Challenge challenge{};
-    rx_secure_random(challenge.data(),challenge.size());
     const auto until=Clock::now()+std::chrono::seconds(3);
     const Fd fd(socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0));
     if(fd.value<0)refused("Seed assinada: socket indisponivel");
@@ -181,6 +179,7 @@ static bool collect(const Generation& vm,Seed& seed) {
 } }
 
 bool rx_salt_signed_seed(const cifra::signed_seed::Generation& vm,
+                         const cifra::signed_seed::Challenge& challenge,
                          cifra::signed_seed::Seed& seed) {
-    return cifra::signed_seed::collect(vm,seed);
+    return cifra::signed_seed::collect(vm,challenge,seed);
 }
