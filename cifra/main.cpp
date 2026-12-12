@@ -1,4 +1,8 @@
 #include "pq_transport.hpp"
+#include "padded_archive.hpp"
+#include "swap_guard.hpp"
+#include "cet_runtime.hpp"
+#include <thread>
 #include "platform_qualification.hpp"
 #include "snp_attestation.hpp"
 #include "memory_encryption.hpp"
@@ -190,6 +194,8 @@ void help(){std::cout<<R"(RandomX-Cifra review38-policy-fork-20261126 (base 15.1
   opaque-pack --first A.rxc --first-key chaveA --second B.rxc --second-key chaveB
               --slot-capacity BYTES --out volume
   opaque-unpack --in volume --key chave --out arquivo-em-ramfs.rxc
+  pad-pack --in arquivo.rxc --key chave-aleatoria-de-32-bytes --out pacote.rxp [--bucket-mib N]
+  pad-unpack --in pacote.rxp --key chave-aleatoria-de-32-bytes --out arquivo.rxc
   cost-init --key credencial --out registro [--passes N]
   cost-upgrade --in registro --out novo-registro --passes N
   cost-check --in registro --key credencial [--target-ms N --upgrade-out novo-registro]
@@ -257,15 +263,21 @@ Exit codes: 0=sucesso, 1=erro, 2=autenticacao invalida, 74=falha fatal de protec
 )";}
 }
 static int run_main(int argc,char** argv){
-    if(std::signal(SIGINT,interrupt)==SIG_ERR||std::signal(SIGTERM,interrupt)==SIG_ERR||
-       std::signal(SIGPWR,interrupt)==SIG_ERR){
-        std::cerr<<"Erro: nao foi possivel instalar cancelamento cooperativo\n";return 1;
-    }
     rxargon::InterruptionScope cancel_argon2(stopped);
+    rxargon::IdleScope idle_argon2(cifra::swapguard::protect_cli_idle);
     try{
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
         if(command=="--version"){std::cout<<"RandomX-Cifra review38-r3-candidate (Intel PMR platform qualification pending) / cifra v0.17 / RXCIFR17 (le RXCIFR15/16) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
+        if(command=="--cet-check"){
+            cifra::cet::require_locked_shadow_stack();
+            bool inherited=false;
+            std::thread child([&]{inherited=cifra::cet::shadow_stack_active();});
+            child.join();
+            if(!inherited)throw std::runtime_error("CET shadow stack nao herdada pelo thread");
+            std::cout<<"Shadow Stack ativa desde o startup, travada e herdada pelo thread\n";
+            return 0;
+        }
         if(command=="--attestation-check"){
             cifra::snp::require_debug_clear();
             cifra::snp::require_guest();
@@ -488,6 +500,31 @@ static int run_main(int argc,char** argv){
             }
             std::cout<<"Credencial verificada.\n";return 0;
         }
+        if(command=="pad-pack"||command=="pad-unpack"){
+            const bool pack=command=="pad-pack";
+            if(pack)args.allow({"--in","--key","--out","--bucket-mib"},false);
+            else args.allow({"--in","--key","--out"},false);
+            const auto& output=args.get("--out");ensure_new(output);
+            rxplatform::DmaWatch watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
+            SecretBytes key;
+            key.value=read_file(args.get("--key"),32,check);
+            const auto input=read_file(args.get("--in"),cifra::padding::MaxWire,check);
+            cifra::Bytes result;
+            if(pack){
+                size_t bucket=0;
+                if(args.has("--bucket-mib")){
+                    const auto requested=epoch_number(args.get("--bucket-mib"));
+                    if(requested>64)throw std::invalid_argument("Bucket fora da faixa 1–64 MiB");
+                    bucket=size_t(requested);
+                }
+                result=cifra::padding::pack(input,key.value,bucket);
+            }else if(!cifra::padding::unpack(input,key.value,result)){
+                std::cerr<<"Falha de autenticacao\n";return 2;
+            }
+            PendingFile f(output,result.data(),result.size(),check);
+            f.publish();check();f.retain();return 0;
+        }
         if(command=="opaque-pack"||command=="opaque-unpack"){
             const bool pack=command=="opaque-pack";
             if(pack)args.allow({"--first","--first-key","--second","--second-key","--slot-capacity","--out"},false);
@@ -555,7 +592,7 @@ static int run_main(int argc,char** argv){
             if(generation!=0&&generation!=1)throw std::runtime_error("Geracao da VM nao verificada");
             uint32_t sequence=cifra::reserve_sequence(state_path,assignment,output_check);
             std::cerr<<"IV reservado. Cifrando arquivo...\n";
-            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,args.portable);
+            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,true);
             if(stopped)return 130;
             output_check();
             auto encoded=e.serialize();
@@ -589,7 +626,7 @@ static int run_main(int argc,char** argv){
             }
             if(stopped)return 130;
             cifra::Access access;SecretBytes plain;
-            if(!cifra::unlock(e,s.key,s.target,plain.value,access,args.portable)){
+            if(!cifra::unlock(e,s.key,s.target,plain.value,access,true)){
                 std::cerr<<"Falha de autenticacao\n";return stopped?130:2;
             }
             if(stopped)return 130;
@@ -619,9 +656,11 @@ int main(int argc,char** argv){
         std::cerr<<"Erro: integridade do executavel nao verificada\n";return 74;
     }
     // Help/version contain no secrets and remain available to diagnose setup.
-    if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"||std::string(argv[1])=="--version"||std::string(argv[1])=="--platform-check"||std::string(argv[1])=="--attestation-check")
+    if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"||std::string(argv[1])=="--version"||std::string(argv[1])=="--platform-check"||std::string(argv[1])=="--attestation-check"||std::string(argv[1])=="--cet-check")
         return run_main(argc,argv);
     try {
+        cifra::cet::require_locked_shadow_stack();
+        cifra::swapguard::require_no_swap();
         const auto platform=cifra::platform::inspect();
         const bool guest=platform==cifra::platform::Status::AdvertisedGuest;
         if(!guest&&platform!=cifra::platform::Status::Admitted)
@@ -632,11 +671,14 @@ int main(int argc,char** argv){
         rxsecure::require();
         if(guest)cifra::snp::require_guest();
         else cifra::memenc::require_active();
-        if(std::signal(SIGPWR,interrupt)==SIG_ERR)
-            throw std::runtime_error("Sinal de energia indisponivel");
+        cifra::cet::SignalStack main_signals;
+        cifra::cet::install_cancellation(interrupt);
         cifra::power::Guard power_operation(stopped);
         int result=1;
         rxsecure::Thread operation([&](){
+            cifra::cet::require_locked_shadow_stack();
+            cifra::swapguard::require_no_swap();
+            cifra::cet::SignalStack operation_signals;
             cifra::snp::require_debug_clear();
             result=run_main(argc,argv);
         },2*1024*1024);

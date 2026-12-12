@@ -22,6 +22,17 @@ public:
     BoundContext& operator=(const BoundContext&)=delete;
 };
 // CLI binds the process-wide lock-free signal flag on its coordinator thread.
+class IdleScope {
+public:
+    using Shield=void(*)(uint8_t*,size_t,void(*)(void*),void*);
+private:
+    Shield previous_;
+public:
+    explicit IdleScope(Shield) noexcept;
+    ~IdleScope();
+    IdleScope(const IdleScope&)=delete;
+    IdleScope& operator=(const IdleScope&)=delete;
+};
 class InterruptionScope {
     const std::atomic<bool>* previous_;
 public:
