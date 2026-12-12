@@ -19,8 +19,9 @@ RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/s
 CIFRA_OBJ = $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o $(BUILD)/cifra/wav_envelope.o
 .PHONY: all clean test security-test pepper-input-test offline-test hardening-test partition-test entropy-test network-test
 all: $(BUILD)/randomx-cifra $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+SECURITY_V11_WRAP_FLAGS = -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -Wl,--wrap=_ZN7rxargon13physical_cpusEj
 $(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -Wl,--wrap=_ZN7rxargon13physical_cpusEj -o $@
+	$(CXX) $^ $(LDFLAGS) -lcrypto $(SECURITY_V11_WRAP_FLAGS) -o $@
 security-test: $(BUILD)/security-v11-tests
 	$(BUILD)/security-v11-tests all
 	$(BUILD)/security-v11-tests pool
@@ -52,10 +53,10 @@ $(BUILD)/librandomx-cifra.a: $(CIFRA_OBJ)
 CLI_OBJ = $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
 $(BUILD)/randomx-cifra: $(CLI_OBJ) $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -o $@
-# A distinct test executable supplies curl/OpenSSL stubs. Production has no
+# A distinct test executable supplies curl and platform fixtures. Production has no
 # endpoint override, canned-response switch, or option to bypass protections.
-$(BUILD)/cifra-entropy-fixture: $(CLI_OBJ) $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) -static -o $@
+$(BUILD)/cifra-entropy-fixture: $(CLI_OBJ) $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
 $(BUILD)/https-loader-probe: $(BUILD)/tests/cifra/https_loader_probe.o $(BUILD)/cifra/curl_loader.o
 	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) -lcrypto -ldl -o $@
 entropy-test: $(BUILD)/randomx-cifra $(BUILD)/cifra-entropy-fixture $(BUILD)/https-loader-probe
@@ -64,8 +65,8 @@ $(BUILD)/randomx-tests: $(BUILD)/tests/cifra/randomx_argon.o $(BUILD)/librandomx
 	$(CXX) $^ $(LDFLAGS) -o $@
 $(BUILD)/cifra-test-driver: $(BUILD)/tests/cifra/driver.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -o $@
-$(BUILD)/cifra-dependency-tests: $(BUILD)/tests/cifra/dependency.o $(BUILD)/cifra/primitives.o $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -o $@
+$(BUILD)/cifra-dependency-tests: $(BUILD)/tests/cifra/dependency.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -o $@
 $(BUILD)/offline-runner: tests/cifra/offline_runner.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 $< $(LDFLAGS) -o $@
@@ -73,13 +74,16 @@ SECURITY_WRAPS = rx_direct_getrandom explicit_bzero __explicit_bzero_chk rx_dire
 $(BUILD)/cifra-hardening-tests: $(BUILD)/tests/cifra/hardening.o $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(foreach symbol,$(SECURITY_WRAPS),-Wl,--wrap=$(symbol)) -o $@
 	chmod 0755 $@
-hardening-test: all $(BUILD)/cifra-hardening-tests
+hardening-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/cifra-test-driver
 	python3 tests/cifra/hardening.py --tester $(BUILD)/cifra-hardening-tests --binary $(BUILD)/randomx-cifra --driver $(BUILD)/cifra-test-driver --report $(BUILD)/hardening.json
-partition-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/offline-runner
+partition-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/offline-runner $(BUILD)/cifra-test-driver
 	$(BUILD)/offline-runner python3 tests/cifra/partition.py --build $(BUILD)
-offline-test: $(BUILD)/offline-runner $(BUILD)/randomx-cifra $(BUILD)/cifra-test-driver
-	$(BUILD)/offline-runner python3 tests/cifra/pipeline.py --binary $(BUILD)/randomx-cifra --driver $(BUILD)/cifra-test-driver
+offline-test: $(BUILD)/offline-runner $(BUILD)/randomx-cifra
+	$(BUILD)/offline-runner python3 tests/cifra/pipeline.py --binary $(BUILD)/randomx-cifra
 test: security-test pepper-input-test
+.PHONY: release-smoke-test
+release-smoke-test: $(BUILD)/randomx-cifra
+	python3 tests/cifra/release_smoke.py --build $(BUILD)
 network-test: $(BUILD)/randomx-cifra
 	python3 tests/cifra/default_salt.py --binary $(BUILD)/randomx-cifra --report $(BUILD)/default-salt.json
 $(BUILD)/salt-clock-tests: $(BUILD)/tests/cifra/salt_clock.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
@@ -287,7 +291,7 @@ dma-cipher-guard-test: $(BUILD)/dma-cipher-guard-tests
 -include $(BUILD)/tests/cifra/dma_cipher_guard.d
 
 $(BUILD)/gate-dma-tests: $(BUILD)/tests/cifra/gate_dma.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=randomx_blake2b -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=randomx_blake2b $(SECURITY_V11_WRAP_FLAGS) -o $@
 .PHONY: gate-dma-test
 gate-dma-test: $(BUILD)/gate-dma-tests
 	$(BUILD)/gate-dma-tests

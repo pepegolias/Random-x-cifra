@@ -34,7 +34,7 @@ int main(int argc,char** argv){try{
         auto key=unhex(argv[2]),info=unhex(argv[3]);rxsecure::Split kdk(key.size());kdk.capture(key.data(),key.size());
         auto keys=rxsecure::partition_keys(std::move(kdk),info.data(),info.size());
         if(kdk.size()!=0)throw std::runtime_error("KDK ownership retained");
-        for(auto* s:{&keys.dek,&keys.mac}){
+        for(auto* s:{&keys.dek,&keys.mac,&keys.aead}){
             cifra::Bytes test(s->size());for(size_t i=0;i<test.size();++i)test[i]=s->share_a()[i]^s->share_b()[i];print(test.data(),test.size());
         }
         return 0;
@@ -42,7 +42,7 @@ int main(int argc,char** argv){try{
     if(argc==6&&std::string(argv[1])=="split-argon"){
         auto data=unhex(argv[2]),salt=unhex(argv[3]),key=unhex(argv[4]);
         rxsecure::Split secret(key.size());secret.capture(key.data(),key.size());cifra::Hash out;
-        rxargon::derive(data.data(),data.size(),salt.data(),salt.size(),out.data(),out.size(),std::stoul(argv[5]),3,4,nullptr,0,&secret);
+        rxargon::derive(data.data(),data.size(),salt.data(),salt.size(),out.data(),out.size(),std::stoul(argv[5]),cifra::PASSES,4,nullptr,0,&secret);
         print(out.data(),out.size());return 0;
     }
     if(argc==4&&std::string(argv[1])=="hprime"){

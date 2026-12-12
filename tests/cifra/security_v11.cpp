@@ -411,6 +411,7 @@ extern "C" long __wrap_syscall(long number,...){
     }
 }
 int main(int argc,char** argv){try{
+    if(argc>2)throw std::invalid_argument("Uso: security-v11-tests [grupo]");
     std::string group=argc>1?argv[1]:"all";
     if(group=="salt"||group=="all")salts();
     if(group=="salt-wrap"||group=="all")salt_wrap();
@@ -423,7 +424,8 @@ int main(int argc,char** argv){try{
     if(group=="cipher"||group=="all")cipher();
     if(group=="aead"||group=="all")aead();
     if(group=="pool")pool();
-    if(group=="wav")wav_suite();
+    if(group=="wav"||group=="all")wav_suite();
+    if(!checks)throw std::invalid_argument("Grupo de testes desconhecido: "+group);
     std::cout<<"PASS: "<<checks<<" checks; synthetic fixtures, not real HSM/keyring/page-lock certification\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
 
