@@ -1,4 +1,8 @@
-# RandomX-Cifra v0.16: equações da versão 15
+# RandomX-Cifra v0.17: equações da versão 15
+
+Na ponta reconciliada, a [adenda de reconciliação](EQUACOES-RECONCILIACAO.md)
+prevalece sobre as descrições anteriores para o salt v3, a renovação
+em duas pontas, a barreira temporal e o recibo SNP.
 
 Implementação correspondente: **RandomX-Cifra 13.0.0-candidate**.  
 Contêiner: **RXCIFR15**.

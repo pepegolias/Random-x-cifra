@@ -43,6 +43,8 @@ KDF no perfil físico de produção nem provisiona chaves reais.
 
 ## Renovação autenticada entre duas pontas
 
+Veja a [formalização do transcrito e da instalação da raiz](EQUACOES-RECONCILIACAO.md).
+
 Provisione, por canal confiável independente, a chave pública Ed25519 de
 cada ponta na outra. A chave de identidade não é a raiz antiga e nunca
 deve vir do próprio transporte da renovação. Use
