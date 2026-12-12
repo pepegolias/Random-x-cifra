@@ -1,0 +1,15 @@
+# Install as /etc/randomx-cifra/snp-verifier-ssh.conf, owned by root.
+# Choose the independent verifier's actual address, and pin its host key first.
+Host rxc-snp-verifier
+    HostName verifier.example.invalid
+    User rxc-snp-verifier
+    IdentityFile /etc/randomx-cifra/relay/identity
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+    UserKnownHostsFile /etc/randomx-cifra/relay/known_hosts
+    GlobalKnownHostsFile /dev/null
+    BatchMode yes
+    RequestTTY no
+    ClearAllForwardings yes
+    EscapeChar none
+    ConnectTimeout 5

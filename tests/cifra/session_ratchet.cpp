@@ -1,10 +1,12 @@
 // Synthetic sessions; real OpenSSL, AEAD and secure allocators, fixture DMA only.
 #include "session_ratchet.hpp"
 #include "argon2id_hash.hpp"
+#include "crypto_runtime.hpp"
 #include "dma_watch.hpp"
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <openssl/sha.h>
 
 namespace {
 bool inject=false;
@@ -20,6 +22,10 @@ rxsecure::Split root(uint8_t bias=0){
     rxsecure::Array<uint8_t,64> a;
     for(unsigned i=0;i<64;++i)a[i]=uint8_t(i+bias);
     rxsecure::Split s(64);s.capture(a.data(),a.size());return s;
+}
+rxsecure::Split identity(uint8_t byte){
+    rxsecure::Array<uint8_t,32> data{};std::fill_n(data.data(),data.size(),byte);
+    rxsecure::Split key(32);key.capture(data.data(),data.size());return key;
 }
 }
 namespace rxplatform {
@@ -40,10 +46,15 @@ extern "C" void __wrap__ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES
     salt_sequence=0;
     for(size_t i=salt_size-8;i<salt_size;++i)salt_sequence=(salt_sequence<<8)|salt[i];
     ++argon_calls;
-    std::fill_n(out,out_size,uint8_t(0x91));
+    // Exercise real agreement: this fixture is deterministic but different
+    // shared secrets yield different roots. It is not the production KDF.
+    rxsecure::Array<uint8_t,64> zeros{},raw{};
+    secret->xor_into(raw.data(),zeros.data(),0,zeros.size());
+    check(SHA512(raw.data(),raw.size(),out)!=nullptr,"fixture hashes the actual shared seed");
 }
 int main(){try{
     using namespace cifra;
+    crypto::require();
     const auto generated=new_session_id();
     check(std::any_of(generated.begin(),generated.end(),[](uint8_t x){return x!=0;}),"generated session ID is nonzero");
     SessionId sid{};sid[0]=0xa7;
@@ -83,6 +94,61 @@ int main(){try{
     auto start=diverged_tx.seal(plain);check(diverged_rx.open(start,result),"second synthetic session started");
     diverged_tx.refresh(root(5),1);diverged_rx.refresh(root(7),1);
     check(!diverged_rx.open(diverged_tx.seal(plain),result)&&diverged_rx.sequence()==1,"mismatched fresh inputs rejected");
+
+    auto alice=identity(11),bob=identity(29),mallory=identity(5);
+    const auto alice_pub=session_refresh_identity(alice);
+    const auto bob_pub=session_refresh_identity(bob);
+    const auto mallory_pub=session_refresh_identity(mallory);
+    SessionRatchet sender(root(),sid,0,SessionRole::Send,1),receiver(root(),sid,0,SessionRole::Receive,1);
+    SessionRatchet wrong_direction_tx(root(),sid,1,SessionRole::Send,1),
+        wrong_direction_rx(root(),sid,1,SessionRole::Receive,1);
+    const auto before=argon_calls;
+    rejected([&](){sender.begin_authenticated_refresh(alice,bob_pub);},"no authenticated refresh before boundary");
+    check(receiver.open(sender.seal(plain),result),"authenticated-refresh session started");
+    check(wrong_direction_rx.open(wrong_direction_tx.seal(plain),result),"other direction started");
+    rejected([&](){receiver.begin_authenticated_refresh(bob,alice_pub);},"receiver started initiator flow");
+    rejected([&](){sender.begin_authenticated_refresh(alice,alice_pub);},"same identity accepted for both parties");
+    const auto offer=sender.begin_authenticated_refresh(alice,bob_pub);
+    auto altered_offer=offer;altered_offer[0]^=1;
+    rejected([&](){receiver.answer_authenticated_refresh(altered_offer,bob,alice_pub);},"changed offer accepted");
+    rejected([&](){receiver.answer_authenticated_refresh(offer,bob,mallory_pub);},"wrong pinned initiator accepted");
+    rejected([&](){wrong_direction_rx.answer_authenticated_refresh(offer,bob,alice_pub);},"offer crossed directions");
+    SessionRatchet different_id_tx(root(),sid2,0,SessionRole::Send,1),
+        different_id_rx(root(),sid2,0,SessionRole::Receive,1);
+    check(different_id_rx.open(different_id_tx.seal(plain),result),"other session ID started");
+    rejected([&](){different_id_rx.answer_authenticated_refresh(offer,bob,alice_pub);},"offer crossed session IDs");
+    const auto answer=receiver.answer_authenticated_refresh(offer,bob,alice_pub);
+    rejected([&](){receiver.answer_authenticated_refresh(offer,bob,alice_pub);},"duplicate offer accepted during refresh");
+    auto altered_answer=answer;altered_answer[31]^=1;
+    rejected([&](){sender.confirm_authenticated_refresh(altered_answer);},"changed responder ephemeral key accepted");
+    altered_answer=answer;altered_answer.back()^=1;
+    rejected([&](){sender.confirm_authenticated_refresh(altered_answer);},"answer without proof of possession accepted");
+    check(argon_calls==before,"no Argon2 before peer authentication");
+    const auto confirm=sender.confirm_authenticated_refresh(answer);
+    check(argon_calls==before+1&&salt_sequence==1&&sender.needs_refresh()&&receiver.needs_refresh(),
+        "initiator derives only after authentication, neither installs prematurely");
+    rejected([&](){sender.refresh(root(),1);},"legacy refresh bypassed pending handshake");
+    rejected([&](){sender.seal(plain);},"sender sent data before authenticated acknowledgement");
+    rejected([&](){receiver.accept_authenticated_refresh(cifra::SessionRefreshProof{});},"invalid confirmation accepted");
+    const auto ack=receiver.accept_authenticated_refresh(confirm);
+    check(argon_calls==before+2&&salt_sequence==1&&sender.needs_refresh()&&!receiver.needs_refresh(),
+        "receiver derives and installs only after matching proof");
+    rejected([&](){receiver.accept_authenticated_refresh(confirm);},"duplicate confirmation accepted");
+    rejected([&](){sender.finish_authenticated_refresh(confirm);},"confirmation reflected as acknowledgement");
+    sender.finish_authenticated_refresh(ack);
+    rejected([&](){sender.finish_authenticated_refresh(ack);},"replayed acknowledgement accepted");
+    check(sender.sequence()==1&&receiver.sequence()==1&&receiver.open(sender.seal(plain),result)&&result==plain,
+        "jointly derived root works without resetting sequence");
+    const auto next_offer=sender.begin_authenticated_refresh(alice,bob_pub);
+    check(next_offer!=offer,"initiator X25519 key is fresh for next refresh");
+    rejected([&](){receiver.answer_authenticated_refresh(offer,bob,alice_pub);},"old sequence replayed at next boundary");
+    const auto next_answer=receiver.answer_authenticated_refresh(next_offer,bob,alice_pub);
+    rejected([&](){sender.confirm_authenticated_refresh(answer);},"answer replayed into new transcript");
+    const auto next_confirm=sender.confirm_authenticated_refresh(next_answer);
+    const auto next_ack=receiver.accept_authenticated_refresh(next_confirm);
+    rejected([&](){sender.finish_authenticated_refresh(ack);},"acknowledgement replayed into new transcript");
+    sender.finish_authenticated_refresh(next_ack);
+    check(receiver.open(sender.seal(plain),result),"second authenticated refresh integrates with ratchet");
     SessionRatchet failure(root(),sid,1,SessionRole::Send,2);
     inject=true;rejected([&](){failure.seal(plain);},"transport failure not reported");inject=false;
     check(failure.sequence()==1,"failed send burned its sequence");

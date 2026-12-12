@@ -24,6 +24,8 @@
 #include "cost_verifier.hpp"
 #include "hardware_counter.hpp"
 #include "time_guard.hpp"
+#include "roughtime.hpp"
+#include "crypto_runtime.hpp"
 #include "instance_entropy.hpp"
 #include <memory>
 #include <functional>
@@ -178,6 +180,7 @@ void help(){std::cout<<R"(RandomX-Cifra review38-policy-fork-20261126 (base 15.1
   policy-sign --authority-key autoridade.key --epoch N --out politica.bin [--lanes N]
   security-init --authority-public autoridade.pub --policy politica.bin --pepper-fd FD
   policy-advance --policy nova-politica.bin
+  --roughtime-check  Verifica o intervalo UTC assinado; nao carrega chaves.
 
   keygen --in minha-chave.txt --out chave.bin
   saltgen --out salt.bin
@@ -270,6 +273,13 @@ static int run_main(int argc,char** argv){
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
         if(command=="--version"){std::cout<<"RandomX-Cifra review38-r3-candidate (Intel PMR platform qualification pending) / cifra v0.17 / RXCIFR17 (le RXCIFR15/16) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
+        if(command=="--roughtime-check"){
+            if(argc!=2)throw std::invalid_argument("--roughtime-check nao recebe argumentos");
+            cifra::crypto::require();
+            const auto now=cifra::roughtime::current();
+            std::cout<<"RXC-ROUGHTIME-1 "<<now.lower<<' '<<now.upper<<'\n';
+            return 0;
+        }
         if(command=="--cet-check"){
             cifra::cet::require_locked_shadow_stack();
             bool inherited=false;
@@ -661,7 +671,7 @@ int main(int argc,char** argv){
         std::cerr<<"Erro: integridade do executavel nao verificada\n";return 74;
     }
     // Help/version contain no secrets and remain available to diagnose setup.
-    if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"||std::string(argv[1])=="--version"||std::string(argv[1])=="--platform-check"||std::string(argv[1])=="--attestation-check"||std::string(argv[1])=="--cet-check")
+    if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"||std::string(argv[1])=="--version"||std::string(argv[1])=="--platform-check"||std::string(argv[1])=="--attestation-check"||std::string(argv[1])=="--cet-check"||std::string(argv[1])=="--roughtime-check")
         return run_main(argc,argv);
     try {
         cifra::cet::require_locked_shadow_stack();
@@ -675,7 +685,11 @@ int main(int argc,char** argv){
         rxargon::require_branch_history_policy();
         rxsecure::require();
         if(guest)cifra::snp::require_guest();
-        else cifra::memenc::require_active();
+        else {
+            if(cifra::snp::guest_policy_installed())
+                throw std::runtime_error("Politica provisionada exige convidado SEV-SNP atestado");
+            cifra::memenc::require_active();
+        }
         cifra::cet::SignalStack main_signals;
         cifra::cet::install_cancellation(interrupt);
         cifra::power::Guard power_operation(stopped);

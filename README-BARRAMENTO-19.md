@@ -19,8 +19,9 @@ sem o CLI, a política de qualificação cabe à aplicação hospedeira.
   O arquivo é perdido no reboot e deve ser refeito pelo administrador.
   O host, o kernel, o firmware e o administrador continuam na base de
   confiança; não é atestação contra um hipervisor ou root hostil.
-- VMs com SEV/SNP ainda são recusadas: não há verificador de atestação
-  de convidado integrado. Apenas CPUID não prova ativação.
+- Para convidados, há admissão somente com atestação compatível e os
+  demais gates ativos. A atestação não substitui o provedor DMA
+  qualificado. CPUID isolado não prova criptografia.
 
 O laço dependente de dados faz leituras de cobertura em duas páginas
 auxiliares sem segredos, com sequência de van der Corput, flush e
@@ -54,3 +55,12 @@ plataforma e as medições de barramento ficam pendentes.
 Referências: [SME no kernel Linux](https://docs.kernel.org/6.14/arch/x86/amd-memory-encryption.html),
 [ativação de TME](https://docs.openedgeplatform.intel.com/2025.2/edge-ai-suites/smart-intersection/security_features/enable_tme.html)
 e [especificação Intel TME](https://cdrdv2-public.intel.com/679154/multi-key-total-memory-encryption-spec-1.4.pdf).
+
+O lease secreto não é remapeado durante o cálculo. Remapear uma página
+isolada dividiria o mapeamento cujo endereço e tamanho são registrados
+no pool e usados pelos workers, pela checagem da DRAM e pela limpeza.
+Mover a VMA inteira antes de emprestar ponteiros é um caminho a
+qualificar separadamente. A reserva de um destino `PROT_NONE` sob
+`MCL_FUTURE` também pode estourar o limite de memória bloqueada,
+mesmo sem alocar RAM física. Não é feito fallback para páginas fora
+da reserva.

@@ -565,3 +565,7 @@ $(BUILD)/time-guard-tests: $(BUILD)/tests/cifra/time_guard.o $(BUILD)/librandomx
 time-guard-test: $(BUILD)/time-guard-tests
 	python3 tests/cifra/time_guard.py $<
 -include $(BUILD)/tests/cifra/time_guard.d
+
+$(BUILD)/rxc-snp-verifier: $(BUILD)/tools/rxc_snp_verifier.o $(BUILD)/cifra/snp_attestation.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -o $@
+-include $(BUILD)/tools/rxc_snp_verifier.d

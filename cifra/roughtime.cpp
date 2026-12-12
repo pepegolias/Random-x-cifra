@@ -88,7 +88,7 @@ int hex(char c){
 struct Peer {sockaddr_storage address{};socklen_t size=0; Key key{};};
 Peer peer(const char* config){
     if(!config||std::strlen(config)>128)
-        throw std::runtime_error("HTTPS requer RXC_ROUGHTIME_1/2/3 (IP,porta,chave Ed25519 hex)");
+        throw std::runtime_error("Tempo assinado requer RXC_ROUGHTIME_1/2/3 (IP,porta,chave Ed25519 hex)");
     std::string c(config);
     auto a=c.find(','),b=c.find(',',a==std::string::npos?a:a+1);
     require(a!=std::string::npos&&b!=std::string::npos&&c.size()-b-1==64&&b>a+1&&b-a<=6);
@@ -224,5 +224,10 @@ Sample fetch(const timeguard::Check& check){
     auto interval=advance(samples[0],now);
     for(size_t i=1;i<samples.size();++i)interval=intersect(interval,advance(samples[i],now));
     return {interval,now};
+}
+Interval current(const timeguard::Check& check){
+    const auto sample=fetch(check);
+    if(check)check();
+    return advance(sample,raw_tick());
 }
 }}

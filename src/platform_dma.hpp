@@ -7,12 +7,14 @@
  * process pages, the physical host, or absence of hotplug after the snapshot. */
 namespace rxplatform {
 enum class IoStatus { ok, missing, error };
+enum class FirmwareStatus { unavailable, missing, inactive, clear, conflict };
 struct IommuGroup {
     std::string name, type;
     IoStatus devices_status = IoStatus::error;
     IoStatus type_status = IoStatus::error;
     std::size_t devices = 0;
     std::vector<std::string> device_names;
+    FirmwareStatus firmware = FirmwareStatus::unavailable;
 };
 struct ThunderboltDomain {
     std::string name, security;
@@ -41,7 +43,9 @@ enum DmaStatus {
     observation_failure = 9,
     pci_unreadable = 10,
     pci_invalid = 11,
-    pci_uncovered = 12
+    pci_uncovered = 12,
+    firmware_conflict = 13,
+    firmware_unverified = 14
 };
 /* Separates inspection from policy for fixture tests; production always creates
  * its own LinuxSysfs implementation with fixed paths in rx_dma_preflight(). */

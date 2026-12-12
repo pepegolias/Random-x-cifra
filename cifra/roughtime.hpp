@@ -14,4 +14,6 @@ Interval intersect(const Interval&,const Interval&);
 uint64_t raw_tick();
 Interval advance(const Sample&,uint64_t observed);
 Sample fetch(const timeguard::Check&);
+// Fresh verified UTC interval; no wall-clock fallback.
+Interval current(const timeguard::Check& check={});
 }}

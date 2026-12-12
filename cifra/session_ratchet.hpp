@@ -3,11 +3,18 @@
 #include "aead.hpp"
 #include <array>
 #include <cstdint>
+#include <memory>
 
 namespace cifra {
 using SessionId=std::array<uint8_t,32>;
 SessionId new_session_id();
 enum class SessionRole { Send, Receive };
+
+using SessionIdentity=std::array<uint8_t,32>; // provisioned Ed25519 public key
+using SessionRefreshOffer=std::array<uint8_t,96>;
+using SessionRefreshAnswer=std::array<uint8_t,128>;
+using SessionRefreshProof=std::array<uint8_t,32>;
+SessionIdentity session_refresh_identity(const rxsecure::Split& ed25519_seed);
 struct SessionPacket {
     uint64_t sequence=0;
     Bytes ciphertext;
@@ -30,11 +37,16 @@ class SessionRatchet {
     uint32_t interval_,since_refresh_=0;
     uint64_t sequence_=0;
     bool broken_=false;
+    struct RefreshState;
+    std::unique_ptr<RefreshState> refresh_state_;
+    void refresh_boundary() const;
+    void install_refresh(const rxsecure::Split&);
     void ready(SessionRole role) const;
     void advance(rxsecure::Split next) noexcept;
 public:
     explicit SessionRatchet(rxsecure::Split argon2_root,const SessionId& id,
                             uint8_t direction,SessionRole role,uint32_t refresh_after=1024);
+    ~SessionRatchet();
     SessionRatchet(const SessionRatchet&)=delete;
     SessionRatchet& operator=(const SessionRatchet&)=delete;
     uint64_t sequence() const noexcept {return sequence_;}
@@ -42,6 +54,19 @@ public:
     SessionPacket seal(const Bytes& plaintext);
     // False leaves the receiver state and output unchanged.
     bool open(const SessionPacket& packet,Bytes& plaintext);
+
+    // Four messages over an ordered transport: offer (sender), answer
+    // (receiver), confirmation (sender), acknowledgement (receiver).
+    // Peer identities MUST have been provisioned independently of this
+    // transport and of the original ratchet root.
+    SessionRefreshOffer begin_authenticated_refresh(const rxsecure::Split& signing_seed,
+                                                    const SessionIdentity& peer);
+    SessionRefreshAnswer answer_authenticated_refresh(const SessionRefreshOffer&,
+                                                      const rxsecure::Split& signing_seed,
+                                                      const SessionIdentity& peer);
+    SessionRefreshProof confirm_authenticated_refresh(const SessionRefreshAnswer&);
+    SessionRefreshProof accept_authenticated_refresh(const SessionRefreshProof&);
+    void finish_authenticated_refresh(const SessionRefreshProof&);
     // Consumes a fresh Argon2 root available to both peers via an
     // independently authenticated/confidential exchange, not the old chain.
     void refresh(rxsecure::Split fresh_argon2_root,uint64_t expected_sequence);
