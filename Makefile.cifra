@@ -16,14 +16,17 @@ endif
 RX_CPP = cpu_hardening platform_dma dma_watch aes_hash bytecode_machine cpu dataset dataset_jit_guard soft_aes vm_interpreted allocator assembly_generator_x86 instruction randomx superscalar vm_compiled vm_interpreted_light argon2_generator argon2id_hash memory_pool wide_state split_crypto instructions_portable virtual_machine vm_compiled_light jit_compiler_x86
 RX_C = secure_memory direct_syscalls direct_syscall_raw argon2id_fill argon2_ref argon2_ssse3 argon2_avx2 virtual_memory argon2_core reciprocal blake2/blake2b
 RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/src/jit_compiler_x86_static.o $(BUILD)/src/split_consume.o
-CIFRA_OBJ = $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
+CIFRA_OBJ = $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o $(BUILD)/cifra/wav_envelope.o
 .PHONY: all clean test security-test pepper-input-test offline-test hardening-test partition-test entropy-test network-test
 all: $(BUILD)/randomx-cifra $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 $(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -Wl,--wrap=_ZN7rxargon13physical_cpusEj -o $@
 security-test: $(BUILD)/security-v11-tests
 	$(BUILD)/security-v11-tests all
 	$(BUILD)/security-v11-tests pool
+.PHONY: wav-test
+wav-test: $(BUILD)/security-v11-tests
+	$(BUILD)/security-v11-tests wav
 $(BUILD)/pepper-input-tests: $(BUILD)/tests/cifra/pepper_input.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
 pepper-input-test: $(BUILD)/pepper-input-tests
