@@ -1,5 +1,6 @@
 // Argon2id v1.3 shared by the modified RandomX core and Cifra. BSD-3-Clause.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include "argon2_core.h"
@@ -17,6 +18,15 @@ public:
     ~BoundContext();
     BoundContext(const BoundContext&)=delete;
     BoundContext& operator=(const BoundContext&)=delete;
+};
+// CLI binds the process-wide lock-free signal flag on its coordinator thread.
+class InterruptionScope {
+    const std::atomic<bool>* previous_;
+public:
+    explicit InterruptionScope(const std::atomic<bool>& flag) noexcept;
+    ~InterruptionScope();
+    InterruptionScope(const InterruptionScope&)=delete;
+    InterruptionScope& operator=(const InterruptionScope&)=delete;
 };
 const BoundContext* binding();
 uint32_t effective_lanes();

@@ -36,3 +36,8 @@ bibliotecas, equacoes, instalador e relatorios incluidos.
 
 Veja [entropia e geração da VM](README-ENTROPIA-39.md) para o escopo,
 a validação e as restrições do candidato.
+
+## Proposta #40 (primeira etapa)
+Veja [saídas sensíveis em ramfs](README-ARMAZENAMENTO-40.md).
+
+- [Proposta #41: filtro seccomp dos workers Argon2id](README-ISOLAMENTO-41.md)
