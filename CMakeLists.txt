@@ -59,6 +59,7 @@ src/vm_interpreted_light.cpp
 src/argon2_core.c
 src/argon2_generator.cpp
 src/argon2id_hash.cpp
+src/argon2_ksm.cpp
 src/argon2_traffic_pages.cpp
 src/cpu_hardening.cpp
 src/platform_dma.cpp
@@ -459,7 +460,7 @@ if(RANDOMX_CIFRA_BUILD)
   if(BUILD_SHARED_LIBS)
     list(APPEND CIFRA_PRIVATE_SYSCALL_SOURCES src/direct_syscalls.c src/direct_syscall_raw.c)
   endif()
-  add_library(randomx-cifra-lib STATIC cifra/pq_transport.cpp cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/cpu_entropy.cpp cifra/signed_seed.cpp
+  add_library(randomx-cifra-lib STATIC cifra/salt_health.cpp cifra/pq_transport.cpp cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/cpu_entropy.cpp cifra/signed_seed.cpp
     cifra/salt.cpp cifra/salt_clock.cpp cifra/aead.cpp cifra/session_ratchet.cpp cifra/opaque_volume.cpp cifra/cost_verifier.cpp
   cifra/cifra.cpp cifra/primitives.cpp cifra/security.cpp cifra/crypto_runtime.cpp
   ${CIFRA_PRIVATE_SYSCALL_SOURCES})
@@ -512,10 +513,10 @@ if(RANDOMX_CIFRA_BUILD)
   # Linker fault injection requires static objects. Private helpers inside a
   # shared RandomX library intentionally cannot be interposed by this fixture.
   if(NOT BUILD_SHARED_LIBS)
-    add_executable(cifra-salt-clock-tests EXCLUDE_FROM_ALL tests/cifra/salt_clock.cpp)
+    add_executable(cifra-salt-clock-tests EXCLUDE_FROM_ALL tests/cifra/salt_clock.cpp tests/cifra/salt_transcript_fixture.cpp)
     target_link_libraries(cifra-salt-clock-tests PRIVATE randomx-cifra-lib
       -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_salt_generation_id
-      -Wl,--wrap=rx_salt_signed_seed -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_direct_mlock
+      -Wl,--wrap=rx_salt_signed_seed -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_salt_validate_sources -Wl,--wrap=rx_salt_condition_and_check -Wl,--wrap=rx_direct_mlock
       -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv)
     set_property(TARGET cifra-salt-clock-tests PROPERTY CXX_STANDARD 11)
   endif()

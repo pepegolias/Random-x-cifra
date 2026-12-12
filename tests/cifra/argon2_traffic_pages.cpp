@@ -1,4 +1,5 @@
 #include "argon2_traffic_pages.hpp"
+#include "argon2_ksm.hpp"
 #include "secure_memory.hpp"
 #include <cerrno>
 #include <cstdarg>
@@ -44,10 +45,14 @@ int main(){try{
         previous[i]=region.data()[i];
         check(live.insert(previous[i]).second,"unique installed page");
         const auto state=flags(previous[i]);
-        check(state.count("lo")&&state.count("dc")&&state.count("dd")&&state.count("nh"),
+        check(state.count("lo")&&state.count("dc")&&state.count("dd")&&state.count("nh")&&!state.count("mg"),
               "lock, DONTFORK, DONTDUMP and 4 KiB policy survive mremap");
+        rxargon::ksm::probe_public_page(previous[i]);
         previous[i][0]=0xfeed+uint64_t(i);
     }
+    check(rxargon::ksm::suspect_cow(5,7,0,0,60000),"slow write with new page faults is suspicious");
+    check(!rxargon::ksm::suspect_cow(5,5,0,0,120000),"latency alone is not treated as CoW");
+    check(rxargon::ksm::suspect_cow(5,5,0,1,1200),"major faults refuse even for a fast sample");
     fail_at=calls+3;
     bool denied=false;try{region.refresh(4);}catch(const std::runtime_error&){denied=true;}
     check(denied,"kernel error aborts the new generation");

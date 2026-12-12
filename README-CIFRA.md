@@ -65,3 +65,6 @@ Veja [proteção contra suspensão no CLI](README-ENERGIA-17.md).
 
 Veja [perfil de grafo RXCIFR17](README-GRAFO-18.md).
 Veja [qualificação TME/SME e tráfego de cobertura](README-BARRAMENTO-19.md).
+
+Veja [saúde do salt](README-ENTROPIA-20.md).
+Veja [proteção contra deduplicação KSM](README-KSM-21.md).

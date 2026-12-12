@@ -28,6 +28,7 @@ void* rx_dma_reservation_acquire(size_t bytes);
 void rx_dma_reservation_release(void* memory, size_t bytes);
 void rx_secure_free(void* memory);
 int rx_secure_protect(void* memory, size_t size);
+int rx_require_unmergeable(void* memory,size_t bytes);
 void rx_secure_random(void* memory, size_t size);
 /* Always randomize the full region, then zero it; RNG failure zeros then exits. */
 void rx_secure_wipe(void* memory, size_t size);

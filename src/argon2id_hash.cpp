@@ -1,5 +1,6 @@
 #include "argon2id_hash.hpp"
 #include "argon2_traffic_pages.hpp"
+#include "argon2_ksm.hpp"
 #include "argon2id_integrity.hpp"
 #include "argon2id_schedule.hpp"
 #include "cpu_hardening.hpp"
@@ -63,12 +64,31 @@ void initial_digest(uint8_t* out,const argon2_context& ctx,argon2_type type,cons
     else {word(ctx.adlen);h.update(ctx.ad,ctx.adlen);}
     auto digest=h.finish();std::copy(digest.begin(),digest.end(),out);
 }
+void prefill_noise(argon2_instance_t& instance){
+    // Copy from staging with CPU stores into the protected lease. Do not
+    // feed this noise to the algorithm: pass zero overwrites all blocks
+    // other than the first two, which H0 explicitly initializes next.
+    constexpr size_t Chunk=32*1024;
+    rxsecure::Array<uint8_t,Chunk> staging{};
+    const size_t total=size_t(instance.memory_blocks)*sizeof(block);
+    auto* matrix=reinterpret_cast<uint8_t*>(instance.memory);
+    for(size_t at=0;at<total;){
+        if(!(at%(1024*1024))){
+            check_interruption();
+            if(auto* operation=Operation::current())operation->check_dma();
+        }
+        const size_t n=std::min(Chunk,total-at);
+        rx_secure_random(staging.data(),n);
+        std::memcpy(matrix+at,staging.data(),n);at+=n;
+    }
+}
 void initialize_bound(argon2_instance_t* instance,argon2_context* ctx){
     require_hardened_cpu();
     if(instance->type!=Argon2_id)throw std::invalid_argument("Motor exclusivo Argon2id");
     rxsecure::Array<uint8_t,72> seed;
     initial_digest(seed.data(),*ctx,instance->type);
     instance->graph_profile=bound&&bound->graph;
+    prefill_noise(*instance);
     instance->context_ptr=ctx;rxa2_fill_first_blocks(seed.data(),instance);
 }
 namespace {
@@ -236,6 +256,7 @@ void fill_parallel(argon2_instance_t& inst){
                 integrity::public_work();
                 if(pass!=0||slice>=2){
                     traffic.refresh(lanes);
+                    ksm::probe_public_page(traffic.data()[0]);
                     cancel.check();cancel.rethrow();
                 }
                 struct Coverage {
@@ -281,6 +302,7 @@ void fill_parallel(argon2_instance_t& inst){
                 }
                 if(creation_failure)std::rethrow_exception(creation_failure);
                 cancel.rethrow();
+                if(inst.coverage)ksm::probe_public_page(inst.coverage[0]);
                 rx_argon2id_after_slice(&inst,pass,slice);
                 progress.after_slice(pass,slice);
                 cancel.check();cancel.rethrow();
@@ -363,6 +385,7 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
         ctx.out=candidate;
         rxsecure::Array<uint8_t,72> seed;
         initial_digest(seed.data(),ctx,Argon2_id,split_secret);
+        prefill_noise(inst);
         inst.context_ptr=&ctx;rxa2_fill_first_blocks(seed.data(),&inst);
         fill_parallel(inst);
         block last{};

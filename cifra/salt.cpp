@@ -1,6 +1,7 @@
 #include "direct_syscalls.h"
 #include "cpu_entropy.hpp"
 #include "salt.hpp"
+#include "salt_health.hpp"
 #include "salt_clock.hpp"
 #include "instance_entropy.hpp"
 #include "signed_seed.hpp"
@@ -76,6 +77,7 @@ Salt hybrid_salt(const Salt& input,uint32_t day,uint32_t group,uint32_t user,
     uint64_t tsc[2]={};
     if(!rx_salt_cpu_sample(cpu_seed.data(),tsc)||tsc[1]<=tsc[0])
         throw std::runtime_error("Salt: entropia de CPU ou progresso TSC nao verificado");
+    rx_salt_validate_sources(os.data(),cpu_seed.data());
     check_generation(); // Reject a restore during entropy collection before TPM use.
     signed_seed::Seed extra{};
     const bool have_signed_seed=kind==1;
@@ -130,6 +132,7 @@ Salt hybrid_salt(const Salt& input,uint32_t day,uint32_t group,uint32_t user,
         if(blake2b(out.data()+64*i,64,material.data(),material.size(),nullptr,0))
             throw std::runtime_error("Salt: derivacao BLAKE2b falhou");
     }
+    rx_salt_condition_and_check(out.data());
     check_generation(); // Do not return a salt observed across generations.
     return out;
 }

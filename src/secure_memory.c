@@ -261,6 +261,29 @@ int rx_secure_protect(void* memory, size_t size) {
     return 0;
 }
 
+static pthread_once_t ksm_probe_once=PTHREAD_ONCE_INIT;
+static int ksm_advice_absent;
+static void observe_ksm_support(void){
+    // Probe only a disposable anonymous page, never any live secret or DMA
+    // mapping. A kernel that does support KSM accepts MADV_MERGEABLE here.
+    void* cell=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    if(cell==MAP_FAILED)return;
+    int rc=madvise(cell,4096,MADV_MERGEABLE), saved=errno;
+    if(munmap(cell,4096))return;
+    if(rc<0&&saved==EINVAL)ksm_advice_absent=1;
+}
+int rx_require_unmergeable(void* memory,size_t bytes){
+    if(!rx_direct_madvise(memory,bytes,MADV_UNMERGEABLE))return 0;
+    if(errno!=EINVAL)return -1;
+    // EINVAL alone is not enough: special VMAs may reject advice even on a
+    // host with KSM. Also refuse a process-wide merge request (Linux 6.4+).
+    if(pthread_once(&ksm_probe_once,observe_ksm_support)||!ksm_advice_absent){
+        errno=ENOTSUP;return -1;
+    }
+    const int merge=prctl(PR_GET_MEMORY_MERGE,0,0,0,0);
+    if(merge==0||(merge<0&&errno==EINVAL))return 0;
+    errno=ENOTSUP;return -1;
+}
 void* rx_secure_alloc(size_t size) {
     if (rx_security_init()) return NULL;
     if (!size) size = 1;
@@ -311,6 +334,7 @@ static int verify_secret_mapping(void* base, size_t length, int reserved) {
             selected = first == (uintptr_t)base && last-first == length;
         if (selected && !strncmp(line, "VmFlags:", 8)) {
             verified = strstr(line, " dd ") && strstr(line, " nh ") && strstr(line, " dc ") &&
+                       !strstr(line, " mg ") &&
                        (reserved ? (strstr(line, " io ") && strstr(line, " pf ") &&
                                     strstr(line, " de ")) : strstr(line, " lo ") != NULL);
             break;
@@ -373,7 +397,8 @@ void* rx_secure_alloc_secret(size_t size) {
     if (rx_direct_madvise(pending.base, length, MADV_NOHUGEPAGE) ||
         rx_direct_madvise(pending.base, length, MADV_DONTDUMP) ||
         rx_direct_madvise(pending.base, length, MADV_DONTFORK)) goto finished;
-    if (verify_secret_mapping(pending.base, length, 0)) goto finished;
+    if (rx_require_unmergeable(pending.base, length) ||
+        verify_secret_mapping(pending.base, length, 0)) goto finished;
     {
         int owned = pending.fd;
         pending.fd = -1; /* Linux close errors are never retried. */
@@ -433,7 +458,8 @@ void* rx_dma_reservation_acquire(size_t bytes) {
     if (pending.base == MAP_FAILED) goto finished;
     /* Verify independent CPU properties; these are not DMA evidence. The
      * kernel sets the no-fork/no-dump flags before mmap returns. */
-    if (verify_secret_mapping(pending.base, bytes, 1)) goto finished;
+    if (rx_require_unmergeable(pending.base, bytes) ||
+        verify_secret_mapping(pending.base, bytes, 1)) goto finished;
     {
         const int owned = pending.fd;
         pending.fd = -1;
