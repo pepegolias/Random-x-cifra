@@ -8,6 +8,7 @@ namespace rxplatform { class DmaWatch; }
 
 namespace rxargon {
 constexpr size_t POOL_BYTES = size_t(1048576)*1024;
+constexpr size_t POOL_RESERVATION_BYTES = POOL_BYTES+4096;
 constexpr size_t OPERATION_BUDGET = size_t(2)*1024*1024*1024;
 namespace detail {
 // One outstanding loan. Only the recorded span may be returned and erased.
@@ -16,7 +17,7 @@ class PoolLoan {
 public:
     bool outstanding() const noexcept { return bytes_ != 0; }
     bool borrow(size_t bytes) noexcept;
-    bool give_back(void* pool, void* returned, size_t bytes) noexcept;
+    bool give_back(void* pool, void* returned, size_t bytes,size_t trailing=0) noexcept;
 };
 }
 // One pinned Argon2 matrix per admitted operation. The process queue and a
@@ -34,7 +35,7 @@ public:
     Operation(const Operation&) = delete;
     Operation& operator=(const Operation&) = delete;
     void* borrow(size_t bytes);
-    void give_back(void* p,size_t bytes) noexcept;
+    void give_back(void* p,size_t bytes,size_t trailing=0) noexcept;
     static Operation* current();
     // Thread-safe checkpoint on the captured owner; worker TLS is deliberately
     // not used to locate the operation. The owner outlives all joined workers.
@@ -43,8 +44,9 @@ public:
 };
 class Matrix {
     Operation scope_;
-    void* p_;
-    size_t n_;
+    void* base_=nullptr;
+    void* p_=nullptr;
+    size_t n_,offset_=0;
 public:
     explicit Matrix(size_t n);
     ~Matrix();

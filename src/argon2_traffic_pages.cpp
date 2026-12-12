@@ -31,7 +31,7 @@ void TrafficPages::refresh(unsigned lanes){
         // committed. Only these public pages ever go through mremap.
         Mapping src{::mmap(nullptr,Page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0),Page};
         if(src.p==MAP_FAILED||rx_secure_protect(src.p,Page)||
-           ::madvise(src.p,Page,MADV_DONTFORK))
+           ::madvise(src.p,Page,MADV_DONTFORK)||rx_require_unmergeable(src.p,Page))
             throw std::runtime_error("Paginas de cobertura sem protecao");
         *static_cast<volatile uint64_t*>(src.p)=uint64_t(seed)^i; // fault a fresh writable frame
         auto* slot=static_cast<char*>(next.p)+Page*((first+i*step)&255);

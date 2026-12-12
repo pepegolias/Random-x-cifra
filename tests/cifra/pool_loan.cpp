@@ -7,7 +7,7 @@
 
 namespace {
 unsigned checks, wipe_calls;
-unsigned char storage[16];
+unsigned char storage[1024];
 rxargon::detail::PoolLoan loan;
 void check(bool ok, const char* name) {
     ++checks;
@@ -18,7 +18,7 @@ void check(bool ok, const char* name) {
 extern "C" void __wrap_rx_secure_wipe(void* p, std::size_t n) {
     ++wipe_calls;
     check(loan.outstanding(), "loan remains outstanding during wipe");
-    check(p == storage && (n == 5 || n == 8), "only the outstanding span is wiped");
+    check(p == storage && (n == 5 || n == 8 || n == 8+512), "only the outstanding span is wiped");
     std::memset(p, 0, n);
 }
 
@@ -45,6 +45,10 @@ int main() {
         check(!loan.give_back(storage, storage, 8), "duplicate return refused");
         check(loan.borrow(5) && loan.give_back(storage, storage, 5) && wipe_calls == 2,
               "new size accepted after release");
+        check(loan.borrow(8),"padded loan accepted");
+        check(!loan.give_back(storage,storage,8,4097),"oversized padding refused before wipe");
+        check(loan.give_back(storage,storage,8,512),"payload and padding wiped together");
+        check(storage[519]==0&&storage[520]==0xa5,"wipe includes the shifted secret tail and no next bytes");
         std::printf("PASS %u pool loan checks\n", checks);
         return 0;
     } catch (const std::exception& e) {

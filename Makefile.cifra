@@ -33,14 +33,14 @@ RETPOLINE_C = $(if $(findstring clang,$(shell $(CC) --version | head -1)),-mretp
 RETPOLINE_CXX = $(if $(findstring clang,$(shell $(CXX) --version | head -1)),-mretpoline,-mindirect-branch=thunk-inline)
 $(BUILD)/src/argon2id_fill.o $(BUILD)/src/argon2_core.o: CFLAGS += $(RETPOLINE_C) -fcf-protection=none -fcf-protection=branch -fno-jump-tables
 $(BUILD)/src/argon2id_hash.o $(BUILD)/src/cpu_hardening.o: CXXFLAGS += $(RETPOLINE_CXX) -fcf-protection=none -fcf-protection=branch -fno-jump-tables
-RX_CPP = argon2_traffic_pages cpu_hardening platform_dma dma_watch aes_hash bytecode_machine cpu dataset dataset_jit_guard soft_aes vm_interpreted allocator assembly_generator_x86 instruction randomx superscalar vm_compiled vm_interpreted_light argon2_generator argon2id_hash memory_pool wide_state split_crypto instructions_portable virtual_machine vm_compiled_light jit_compiler_x86
+RX_CPP = argon2_ksm argon2_traffic_pages cpu_hardening platform_dma dma_watch aes_hash bytecode_machine cpu dataset dataset_jit_guard soft_aes vm_interpreted allocator assembly_generator_x86 instruction randomx superscalar vm_compiled vm_interpreted_light argon2_generator argon2id_hash memory_pool wide_state split_crypto instructions_portable virtual_machine vm_compiled_light jit_compiler_x86
 RX_C = secure_memory direct_syscalls direct_syscall_raw argon2id_fill argon2_ref argon2_ssse3 argon2_avx2 virtual_memory argon2_core reciprocal blake2/blake2b
 RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/src/jit_compiler_x86_static.o $(BUILD)/src/split_consume.o
-CIFRA_OBJ = $(BUILD)/cifra/pq_transport.o $(BUILD)/cifra/cpu_entropy.o $(BUILD)/cifra/cost_verifier.o $(BUILD)/cifra/opaque_volume.o $(BUILD)/cifra/session_ratchet.o $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/instance_entropy.o $(BUILD)/cifra/signed_seed.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
+CIFRA_OBJ = $(BUILD)/cifra/salt_health.o $(BUILD)/cifra/pq_transport.o $(BUILD)/cifra/cpu_entropy.o $(BUILD)/cifra/cost_verifier.o $(BUILD)/cifra/opaque_volume.o $(BUILD)/cifra/session_ratchet.o $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/instance_entropy.o $(BUILD)/cifra/signed_seed.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
 .PHONY: all clean test security-test pepper-input-test offline-test hardening-test partition-test entropy-test network-test
 all: $(BUILD)/randomx-cifra $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-$(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=rx_dma_reservation_acquire -Wl,--wrap=rx_dma_reservation_release -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_salt_generation_id -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+$(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/salt_transcript_fixture.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=rx_dma_reservation_acquire -Wl,--wrap=rx_dma_reservation_release -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_salt_validate_sources -Wl,--wrap=rx_salt_condition_and_check -Wl,--wrap=rx_salt_generation_id -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
 security-test: $(BUILD)/security-v11-tests
 	$(BUILD)/security-v11-tests all
 	$(BUILD)/security-v11-tests pool
@@ -128,8 +128,8 @@ offline-test: $(BUILD)/offline-runner $(BUILD)/randomx-cifra $(BUILD)/cifra-test
 test: security-test pepper-input-test
 network-test: $(BUILD)/randomx-cifra
 	python3 tests/cifra/default_salt.py --binary $(BUILD)/randomx-cifra --report $(BUILD)/default-salt.json
-$(BUILD)/salt-clock-tests: $(BUILD)/tests/cifra/salt_clock.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_salt_generation_id -Wl,--wrap=rx_salt_signed_seed -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+$(BUILD)/salt-clock-tests: $(BUILD)/tests/cifra/salt_clock.o $(BUILD)/tests/cifra/salt_transcript_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_salt_validate_sources -Wl,--wrap=rx_salt_condition_and_check -Wl,--wrap=rx_salt_generation_id -Wl,--wrap=rx_salt_signed_seed -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
 .PHONY: salt-clock-test
 salt-clock-test: $(BUILD)/salt-clock-tests
 	$(BUILD)/salt-clock-tests
@@ -501,3 +501,10 @@ $(BUILD)/argon2-traffic-pages-tests: $(BUILD)/tests/cifra/argon2_traffic_pages.o
 argon2-traffic-pages-test: $(BUILD)/argon2-traffic-pages-tests
 	$(BUILD)/argon2-traffic-pages-tests
 -include $(BUILD)/tests/cifra/argon2_traffic_pages.d
+
+$(BUILD)/salt-health-tests: $(BUILD)/tests/cifra/salt_health.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: salt-health-test
+salt-health-test: $(BUILD)/salt-health-tests
+	$(BUILD)/salt-health-tests
+-include $(BUILD)/tests/cifra/salt_health.d

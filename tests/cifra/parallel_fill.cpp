@@ -73,6 +73,21 @@ int main(){try{
         check(matrix[7].v[0]==0&&matrix[16].v[0]==0,"mix touches only successor lane head");
         t.lanes=3;rejects([&](){rxargon::fill_parallel(t);},"graph refuses fewer than four lanes");
     }
+    {
+        std::vector<block> left(32),right(32);
+        argon2_instance_t i{};i.memory=left.data();i.memory_blocks=32;i.lanes=i.threads=2;
+        i.lane_length=16;i.segment_length=4;i.passes=4;i.type=Argon2_id;i.version=ARGON2_VERSION_13;
+        auto j=i;j.memory=right.data();
+        uint8_t pw=1,salt[16]={2};
+        argon2_context ctx{};ctx.pwd=&pw;ctx.pwdlen=1;ctx.salt=salt;ctx.saltlen=16;
+        ctx.lanes=ctx.threads=2;ctx.m_cost=32;ctx.t_cost=4;ctx.version=ARGON2_VERSION_13;
+        auto second=ctx;
+        rxargon::initialize_bound(&i,&ctx);rxargon::initialize_bound(&j,&second);
+        check(std::memcmp(left.data(),right.data(),2*sizeof(block))==0&&
+              std::memcmp(&left[2],&right[2],sizeof(block))!=0,"prefill is random but initial blocks match");
+        rxargon::fill_parallel(i);rxargon::fill_parallel(j);
+        check(std::memcmp(left.data(),right.data(),left.size()*sizeof(block))==0,"prefill does not change resulting matrix");
+    }
     if(getrlimit(RLIMIT_MEMLOCK,&after))throw std::runtime_error("getrlimit");
     check(before.rlim_cur==after.rlim_cur&&before.rlim_max==after.rlim_max,"MEMLOCK limits unchanged");
     std::printf("PASS: %u checks; real protected threads, synthetic primitive blocks; no full KDF validation\n",checks);

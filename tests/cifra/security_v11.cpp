@@ -261,7 +261,9 @@ void pool(){
     allow_pool=true;std::atomic<bool> holding{false};std::atomic<unsigned> in{0},peak{0};
     auto run=[&](bool first){
         rxargon::Operation scope;unsigned count=++in;peak.store(std::max(peak.load(),count));
-        {rxargon::Matrix one(65536);auto* p=static_cast<uint8_t*>(one.data());p[0]=17;
+        {rxargon::Matrix one(65536);auto* p=static_cast<uint8_t*>(one.data());
+         const auto off=reinterpret_cast<uintptr_t>(p)%4096;
+         check(off>=64&&off<=512&&off%64==0,"matrix has 64-byte aligned random head padding");p[0]=17;
          rejects([&](){rxargon::Matrix two(65536);},"pool refuses concurrent matrix loan in one operation");}
         if(first){holding=true;std::this_thread::sleep_for(std::chrono::milliseconds(400));}
         --in;
