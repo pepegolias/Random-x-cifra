@@ -5,6 +5,7 @@
 #include "memory_pool.hpp"
 #include "dma_watch.hpp"
 #include "pending_file.hpp"
+#include "wav_envelope.hpp"
 #include <memory>
 #include <functional>
 #include <algorithm>
@@ -163,8 +164,8 @@ void help(){std::cout<<R"(RandomX-Cifra review38-policy-fork-20261126 (base 15.1
             --group ID --user ID --out usuario.iv
   seal --in original --out segredo.rxc --key chave.bin --target-out segredo.target
        --iv-user usuario.iv --iv-state contadores.ivlog
-       [--salt salt.bin] [--block bloco.bin] [--portable]
-  unlock --in segredo.rxc --out recuperado --key chave.bin --target segredo.target
+       [--salt salt.bin] [--block bloco.bin] [--cover-wav original.wav] [--portable]
+  unlock --in segredo.rxc|audio.wav --out recuperado --key chave.bin --target segredo.target
          [--portable]
   info --in arquivo.rxc
 
@@ -215,6 +216,9 @@ Nao ha opcao para desligar essas protecoes. Falhas impedem a operacao.
 --security-check testa as protecoes e a alocacao simultanea de Argon2id/cache.
 --portable seleciona interpretador e AES por software, com o mesmo protocolo.
 Arquivos: ate 64 MiB. Saidas novas, sem sobrescrita. Nao ha busca publica.
+seal --cover-wav original.wav aplica o envelope do WAV PCM ao RXCIFR15.
+unlock aceita RXCIFR15 ou WAV integrado com os mesmos --key e --target.
+O WAV usa subchaves distintas e o pepper; ver README-WAV-28.md.
 O IV efetivo e o contexto publico ficam no .rxc; a raiz diaria nao e gravada nele.
 Pool: um bucket de 1 GiB, orcamento de 2 GiB, teto de 70%, fila de ate 60s.
 Uma operacao pesada por UID. Requer cgroup v2 visivel. Nao garante ausencia de OOM.
@@ -331,13 +335,13 @@ static int run_main(int argc,char** argv){
             std::cout<<"Ficha individual criada para "<<args.get("--day")<<", grupo "<<group<<", usuario "<<user<<".\n";return 0;
         }
         if(command=="seal"){
-            args.allow({"--in","--out","--key","--target-out","--iv-user","--iv-state","--salt","--block"});
+            args.allow({"--in","--out","--key","--target-out","--iv-user","--iv-state","--salt","--block","--cover-wav"});
             const auto& output=args.get("--out");const auto& target_path=args.get("--target-out");
             if(output==target_path)throw std::invalid_argument("Ciphertext e target precisam de arquivos separados");
             const auto& state_path=args.get("--iv-state");
             for(const auto* name:{"--in","--out","--key","--target-out","--iv-user"})
                 if(state_path==args.get(name))throw std::invalid_argument("O estado dos IVs precisa de um caminho separado");
-            for(const auto* name:{"--salt","--block"})
+            for(const auto* name:{"--salt","--block","--cover-wav"})
                 if(args.has(name)&&state_path==args.get(name))throw std::invalid_argument("O estado dos IVs precisa de um caminho separado");
             ensure_new(output);ensure_new(target_path);
             rxplatform::DmaWatch output_watch;
@@ -346,11 +350,16 @@ static int run_main(int argc,char** argv){
             cifra::Access access;
             auto assignment=cifra::IvAssignment::parse(read_file(args.get("--iv-user"),cifra::IV_ASSIGNMENT_SIZE,output_check));
             cifra::Envelope e;Secrets s;read_secret(args.get("--key"),s.key,"A chave",output_check);
+            SecretBytes plain;plain.value=read_file(args.get("--in"),cifra::MAX_PLAIN,output_check);
+            cifra::Bytes cover;
+            if(args.has("--cover-wav")){
+                cover=read_file(args.get("--cover-wav"),cifra::wav::max_cover,output_check);
+                cifra::wav::require_capacity(cover,plain.value.size()+cifra::HEADER_SIZE+48,output_check);
+            }
             if(args.has("--salt"))read_secret(args.get("--salt"),e.salt,"O salt",output_check);
             else cifra::remote::fill(e.salt.data(),e.salt.size(),&stopped,output_check);
             if(args.has("--block")){SecretBytes b;b.value=read_file(args.get("--block"),cifra::MAX_PLAIN,output_check);e.challenge=cifra::hash("RXC/CHALLENGE/v15",b.value.data(),b.value.size());}
             else random_bytes(e.challenge.data(),e.challenge.size());
-            SecretBytes plain;plain.value=read_file(args.get("--in"),cifra::MAX_PLAIN,output_check);
             if(stopped)return 130;
             output_check();
             uint32_t sequence=cifra::reserve_sequence(state_path,assignment,output_check);
@@ -359,6 +368,8 @@ static int run_main(int argc,char** argv){
             if(stopped)return 130;
             output_check();
             auto encoded=e.serialize();
+            if(!cover.empty())
+                encoded=cifra::wav::pack(std::move(cover),encoded,s.key,s.target,access.pepper(),output_check);
             PendingFile target_file(target_path,s.target.data(),s.target.size(),output_check);
             PendingFile cipher_file(output,encoded.data(),encoded.size(),output_check);
             if(stopped)return 130;
@@ -377,12 +388,18 @@ static int run_main(int argc,char** argv){
                 read_secret(args.get("--key"),s.key,"A chave",output_check);
                 read_secret(args.get("--target"),s.target,"O target",output_check);
             }
-            auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_PLAIN+cifra::HEADER_SIZE+48,command=="unlock"?Check(output_check):Check{}));
             if(command=="info"){
+                auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_PLAIN+cifra::HEADER_SIZE+48));
                 std::cout<<"Formato: RXCIFR15\nCifra: v0.16, estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; AES-256-GCM externo\nEpoca declarada: "<<e.policy.epoch<<"\nBytes originais: "<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
             }
             if(stopped)return 130;
             cifra::Access access;SecretBytes plain;
+            auto e=[&](){
+                auto input=read_file(args.get("--in"),cifra::MAX_PLAIN+cifra::HEADER_SIZE+48,output_check);
+                if(cifra::wav::is_riff(input))
+                    return cifra::Envelope::parse(cifra::wav::unpack(input,s.key,s.target,access.pepper(),output_check));
+                return cifra::Envelope::parse(input);
+            }();
             if(!cifra::unlock(e,s.key,s.target,plain.value,access,args.portable)){
                 std::cerr<<"Falha de autenticacao\n";return stopped?130:2;
             }
