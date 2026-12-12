@@ -1,4 +1,5 @@
 #include "memory_pool.hpp"
+#include "argon2_dram.hpp"
 #include "secure_memory.hpp"
 #include "platform_dma.hpp"
 #include "dma_watch.hpp"
@@ -143,13 +144,19 @@ Operation::Operation() {
         dma_status = rx_dma_preflight();
         if(dma_status) throw std::runtime_error(rx_dma_error_message(dma_status));
         monitor_->check();
-        pool_=rx_dma_reservation_acquire(POOL_RESERVATION_BYTES);
-        if (!pool_) throw std::runtime_error(
+        reservation_=rx_dma_reservation_acquire(POOL_RESERVATION_BYTES);
+        if (!reservation_) throw std::runtime_error(
             "Reserva DMA R3 indisponivel: kernel sem provedor protegido ou orcamento insuficiente; sem fallback");
+        auto* base=static_cast<uint8_t*>(reservation_);
+        pool_=base+dram::GuardBytes;
+        dram::seed_guard(base,dram::Top);
+        dram::seed_guard(base+POOL_RESERVATION_BYTES-dram::GuardBytes,dram::Bottom);
+        check_dram_guards();
+        ecc_=dram::ecc_reported_active();
         monitor_->check();
         active=this;
     }catch(...) {
-        if(pool_){rx_dma_reservation_release(pool_, POOL_RESERVATION_BYTES);pool_=nullptr;}
+        if(reservation_){rx_dma_reservation_release(reservation_, POOL_RESERVATION_BYTES);reservation_=pool_=nullptr;}
         leave_queue(this);if(lock_>=0)::close(lock_);
         if(owner_){std::lock_guard<std::mutex> lock(queue_mutex);occupied=false;}
         throw;
@@ -158,8 +165,15 @@ Operation::Operation() {
 Operation::~Operation() {
     if(!owner_)return;
     if(loan_.outstanding())rx_security_fatal("Matriz ainda emprestada ao encerrar o pool");
-    rx_dma_reservation_release(pool_, POOL_RESERVATION_BYTES);active=nullptr;::close(lock_);
+    rx_dma_reservation_release(reservation_, POOL_RESERVATION_BYTES);active=nullptr;::close(lock_);
     std::lock_guard<std::mutex> lock(queue_mutex);occupied=false;
+}
+void Operation::check_dram_guards() const{
+    if(!reservation_)throw std::runtime_error("Reserva DRAM ausente");
+    auto* base=static_cast<const uint8_t*>(reservation_);
+    const bool head=dram::guard_intact(base,dram::Top);
+    const bool tail=dram::guard_intact(base+POOL_RESERVATION_BYTES-dram::GuardBytes,dram::Bottom);
+    if(!(head&tail))throw std::runtime_error("Sentinela da matriz Argon2id alterada");
 }
 void Operation::check_dma() {
     std::lock_guard<std::mutex> lock(monitor_mutex_);
@@ -174,6 +188,7 @@ void* Operation::borrow(size_t bytes) {
     if(!active || active->loan_.outstanding() || bytes>POOL_BYTES || !bytes)
         throw std::runtime_error("Pedido fora do pool Argon2id");
     check_current_dma();
+    active->check_dram_guards();
     if (!active->loan_.borrow(bytes)) rx_security_fatal("Emprestimo de matriz invalido");
     return active->pool_;
 }

@@ -68,3 +68,6 @@ Veja [qualificação TME/SME e tráfego de cobertura](README-BARRAMENTO-19.md).
 
 Veja [saúde do salt](README-ENTROPIA-20.md).
 Veja [proteção contra deduplicação KSM](README-KSM-21.md).
+
+Veja [integridade da matriz em DRAM](README-DRAM-22.md).
+Veja [limpeza de registradores SIMD](README-SIMD-23.md).

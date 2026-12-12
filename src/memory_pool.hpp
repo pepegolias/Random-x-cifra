@@ -8,7 +8,7 @@ namespace rxplatform { class DmaWatch; }
 
 namespace rxargon {
 constexpr size_t POOL_BYTES = size_t(1048576)*1024;
-constexpr size_t POOL_RESERVATION_BYTES = POOL_BYTES+4096;
+constexpr size_t POOL_RESERVATION_BYTES = POOL_BYTES+3*4096;
 constexpr size_t OPERATION_BUDGET = size_t(2)*1024*1024*1024;
 namespace detail {
 // One outstanding loan. Only the recorded span may be returned and erased.
@@ -25,9 +25,11 @@ public:
 class Operation {
     std::unique_ptr<rxplatform::DmaWatch> monitor_;
     std::mutex monitor_mutex_;
+    void* reservation_ = nullptr;
     void* pool_ = nullptr;
     int lock_ = -1;
     bool owner_ = false;
+    bool ecc_ = false;
     detail::PoolLoan loan_;
 public:
     Operation();
@@ -40,6 +42,8 @@ public:
     // Thread-safe checkpoint on the captured owner; worker TLS is deliberately
     // not used to locate the operation. The owner outlives all joined workers.
     void check_dma();
+    void check_dram_guards() const;
+    bool ecc_reported() const noexcept{return ecc_;}
     static void check_current_dma();
 };
 class Matrix {

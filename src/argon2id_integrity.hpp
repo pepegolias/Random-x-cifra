@@ -74,7 +74,7 @@ void matrix_digest(const uint8_t* matrix,size_t size,uint8_t* out,Check check) {
 
 template<class Check,class Derive>
 void verify(uint8_t* matrix,size_t size,uint8_t* out,size_t out_size,
-            Check check,Derive derive_once) {
+            Check check,Derive derive_once,bool restricted=false) {
     try {
         rxsecure::Bytes a(out_size), b(out_size);
         rxsecure::Array<uint8_t,16> d1,d2;
@@ -89,6 +89,15 @@ void verify(uint8_t* matrix,size_t size,uint8_t* out,size_t out_size,
         for(size_t i=0;i<d1.size();++i)diff|=d1[i]^d2[i];
         for(size_t i=0;i<out_size;++i)diff|=a[i]^b[i];
         if(diff)fail();
+        if(restricted){
+            rx_secure_wipe(matrix,size);
+            check();
+            derive_once(b.data());
+            matrix_digest(matrix,size,d2.data(),check);
+            for(size_t i=0;i<d1.size();++i)diff|=d1[i]^d2[i];
+            for(size_t i=0;i<out_size;++i)diff|=a[i]^b[i];
+            if(diff)fail();
+        }
         check();
         std::copy(a.begin(),a.end(),out);
         check();
