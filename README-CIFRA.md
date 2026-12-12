@@ -31,3 +31,8 @@ protecoes preservados. Pacotes anteriores preservados; sem migracao automatica.
 Compile em source: make -f Makefile.cifra. Testes TPM de protocolo:
 make -f Makefile.cifra hardware-counter-test. Fontes completas, executavel,
 bibliotecas, equacoes, instalador e relatorios incluidos.
+
+## Proposta #39 (primeira etapa)
+
+Veja [entropia e geração da VM](README-ENTROPIA-39.md) para o escopo,
+a validação e as restrições do candidato.
