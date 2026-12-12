@@ -14,6 +14,7 @@ static DmaSnapshot good() {
     DmaSnapshot s; s.iommu_status=IoStatus::ok;
     IommuGroup g;g.name="17";g.type="DMA";g.devices=1;
     g.device_names={"0000:00:01.0"};
+    g.firmware=FirmwareStatus::missing;
     s.pci_status=IoStatus::ok;s.pci_devices=g.device_names;
     g.devices_status=g.type_status=IoStatus::ok;s.groups.push_back(g);
     s.thunderbolt_status=IoStatus::ok;return s;
@@ -150,6 +151,58 @@ int main(int argc,char** argv) {
         check(evaluate_dma(s)==iommu_invalid,"member count must match actual inventory");
         const std::string group_root = "/sys/kernel/iommu_groups";
         const std::string tb_root = "/sys/bus/thunderbolt/devices";
+        const std::string firmware_path = group_root + "/17/rxcifra_firmware";
+        for (const char* value : {"clear", "inactive"}) {
+            f = valid_fixture();
+            f.files[firmware_path] = value;
+            check(evaluate_dma(inspect_dma(f)) == dma_ok, "stable accepted firmware diagnostic");
+        }
+        f = valid_fixture();
+        f.files[firmware_path] = "conflict";
+        check(evaluate_dma(inspect_dma(f)) == firmware_conflict, "firmware collision rejects admission");
+        for (const char* value : {"error", "unavailable", "", "CLEAR", "clear extra"}) {
+            f.files[firmware_path] = value;
+            check(evaluate_dma(inspect_dma(f)) == firmware_unverified, "invalid or unavailable diagnostic");
+        }
+        f = valid_fixture();
+        f.failures[firmware_path] = IoStatus::error;
+        check(evaluate_dma(inspect_dma(f)) == firmware_unverified, "firmware read error on first sample");
+        ChangingView missing(valid_fixture(), firmware_path);
+        missing.second = IoStatus::missing;
+        check(evaluate_dma(inspect_dma(missing)) == dma_ok && missing.visits == 2,
+              "old kernel absence verified twice");
+        ChangingView published(valid_fixture(), firmware_path);
+        published.value = "clear";
+        check(evaluate_dma(inspect_dma(published)) == firmware_unverified, "firmware attribute appeared");
+        f = valid_fixture();
+        f.files[firmware_path] = "clear";
+        for (IoStatus io : {IoStatus::error, IoStatus::missing}) {
+            ChangingView lost_firmware(f, firmware_path);
+            lost_firmware.second = io;
+            check(evaluate_dma(inspect_dma(lost_firmware)) == firmware_unverified, "firmware attribute lost");
+        }
+        ChangingView inactivated(f, firmware_path);
+        inactivated.value = "inactive";
+        check(evaluate_dma(inspect_dma(inactivated)) == firmware_unverified, "reservation changed");
+        ChangingView collision(f, firmware_path);
+        collision.value = "conflict";
+        check(evaluate_dma(inspect_dma(collision)) == firmware_conflict, "firmware collision on reread");
+        f.dirs[group_root].push_back("18");
+        f.dirs[group_root + "/18/devices"] = {"0000:00:02.0"};
+        f.dirs["/sys/bus/pci/devices"].push_back("0000:00:02.0");
+        f.files[group_root + "/18/type"] = "blocked";
+        f.files[group_root + "/18/rxcifra_firmware"] = "conflict";
+        check(evaluate_dma(inspect_dma(f)) == firmware_conflict, "conflict in another populated group");
+        f.files[group_root + "/18/rxcifra_firmware"] = "clear";
+        check(evaluate_dma(inspect_dma(f)) == dma_ok, "uniform active boot reservation");
+        f.files[group_root + "/18/rxcifra_firmware"] = "inactive";
+        check(evaluate_dma(inspect_dma(f)) == firmware_unverified, "inconsistent boot reservation");
+        f.files.erase(group_root + "/18/rxcifra_firmware");
+        check(evaluate_dma(inspect_dma(f)) == firmware_unverified, "incomplete firmware ABI coverage");
+        f.dirs[group_root + "/18/devices"].clear();
+        f.dirs["/sys/bus/pci/devices"].pop_back();
+        check(evaluate_dma(inspect_dma(f)) == dma_ok, "empty group has no firmware requests to check");
+
         ChangingView added_group(valid_fixture(), group_root);
         added_group.names = {"17", "18"};
         check(evaluate_dma(inspect_dma(added_group)) == iommu_unreadable, "group added between samples");
