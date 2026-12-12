@@ -147,6 +147,24 @@ public:
         }
     }
 };
+class CoordinatorAffinity {
+    cpu_set_t previous_{};
+    bool pinned_=false;
+public:
+    explicit CoordinatorAffinity(int cpu){
+        if(pthread_getaffinity_np(pthread_self(),sizeof(previous_),&previous_))
+            throw std::runtime_error("Nao foi possivel guardar afinidade do coordenador");
+        pin_current_thread(cpu);pinned_=true;
+    }
+    void restore(){
+        if(pinned_&&pthread_setaffinity_np(pthread_self(),sizeof(previous_),&previous_))
+            throw std::runtime_error("Nao foi possivel restaurar afinidade do coordenador");
+        pinned_=false;
+    }
+    ~CoordinatorAffinity(){
+        if(pinned_) (void)pthread_setaffinity_np(pthread_self(),sizeof(previous_),&previous_);
+    }
+};
 class FillCallbackScope {
     argon2_instance_t& inst_;
     int (*previous_)(void*);
@@ -173,7 +191,9 @@ void fill_parallel(argon2_instance_t& inst){
         if(!operation)local_monitor.reset(new rxplatform::DmaWatch());
         FillCancellation cancel(operation,local_monitor.get());
         cancel.check();cancel.rethrow();
-        const auto cpus=physical_cpus(lanes);
+        const auto cpus=physical_cpus(lanes+1);
+        CoordinatorAffinity coordinator(cpus[lanes]);
+        require_indirect_branch_mitigation();
         integrity::Progress progress(passes);
         while(progress.more()) {
             const uint32_t pass=progress.pass();
@@ -196,6 +216,7 @@ void fill_parallel(argon2_instance_t& inst){
                         workers.emplace_back(new rxsecure::Thread([&inst,&cpus,&cancel,&monitor,pos](){
                             try {
                                 pin_current_thread(cpus[pos.lane]);
+                                require_indirect_branch_mitigation();
                                 restrict_kdf_worker(); // after pthread setup, before touching the matrix
                                 rx_argon2id_fill_segment(&inst,pos);
                             } catch(...) {cancel.fail(std::current_exception());}
@@ -225,6 +246,9 @@ void fill_parallel(argon2_instance_t& inst){
             progress.after_pass();
         }
         progress.finish();
+        coordinator.restore();
+        if(physical_cpus(lanes+1)!=cpus)
+            throw std::runtime_error("Topologia SMT mudou durante o preenchimento Argon2id");
     } catch(...) {
         rx_secure_wipe(inst.memory,matrix_bytes);
         throw;
@@ -250,7 +274,7 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
        rx_secure_protect(const_cast<uint8_t*>(secret),secret_size)||
        rx_secure_protect(out,out_size))
         throw std::runtime_error("Protecao obrigatoria das entradas/saida Argon2id falhou");
-    physical_cpus(lanes); // Refuse a reader lacking the recorded number of cores before allocation.
+    physical_cpus(lanes+1); // Refuse a reader lacking the recorded number of cores before allocation.
     const uint32_t blocks=(memory/(4*lanes))*(4*lanes);
     if (uint64_t(blocks)*sizeof(block)>std::numeric_limits<size_t>::max())
         throw std::invalid_argument("Memoria Argon2id excede a arquitetura");

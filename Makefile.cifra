@@ -174,7 +174,7 @@ dma-watch-flock-test: $(BUILD)/dma-watch-flock-tests
 dma-watch-test: dma-watch-flock-test
 
 # Focused synthetic DMA slice lifecycle test; production has no bypass.
-DMA_SLICE_WRAPS = _ZN7rxargon9Operation9check_dmaEv rx_argon2id_fill_segment rx_argon2id_after_slice rx_secure_wipe pthread_create pthread_join rx_direct_mlock rx_direct_mlockall socket setsockopt bind recvmsg close _ZN10rxplatform8DmaWatch5checkEv _ZN7rxargon9Operation7currentEv _ZN7rxargon9Operation17check_current_dmaEv _ZN7rxargon13physical_cpusEj _ZN7rxargon18pin_current_threadEi
+DMA_SLICE_WRAPS = _ZN7rxargon34require_indirect_branch_mitigationEv _ZN7rxargon9Operation9check_dmaEv rx_argon2id_fill_segment rx_argon2id_after_slice rx_secure_wipe pthread_create pthread_join rx_direct_mlock rx_direct_mlockall socket setsockopt bind recvmsg close _ZN10rxplatform8DmaWatch5checkEv _ZN7rxargon9Operation7currentEv _ZN7rxargon9Operation17check_current_dmaEv _ZN7rxargon13physical_cpusEj _ZN7rxargon18pin_current_threadEi
 $(BUILD)/dma-slice-guard-tests: $(BUILD)/tests/cifra/dma_slice_guard.o $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(foreach w,$(DMA_SLICE_WRAPS),-Wl,--wrap=$(w)) -o $@
 .PHONY: dma-slice-guard-test
@@ -353,13 +353,13 @@ transient-cleanup-test: $(BUILD)/transient-cleanup-tests
 # cancellation fixture uses the real filter with substituted platform inputs.
 $(BUILD)/kdf-seccomp-tests: $(BUILD)/tests/cifra/kdf_seccomp.o $(BUILD)/src/direct_syscall_raw.o
 	$(CXX) $^ $(LDFLAGS) -o $@
-KDF_CANCEL_WRAPS = _ZN7rxargon9Operation7currentEv _ZN7rxargon9Operation9check_dmaEv _ZN7rxargon13physical_cpusEj _ZN7rxargon18pin_current_threadEi rx_argon2id_fill_segment rx_argon2id_after_slice rx_direct_mlock rx_direct_mlockall pthread_create pthread_join rx_secure_wipe rx_direct_syscall6
+KDF_CANCEL_WRAPS = _ZN7rxargon34require_indirect_branch_mitigationEv _ZN7rxargon9Operation7currentEv _ZN7rxargon9Operation9check_dmaEv _ZN7rxargon13physical_cpusEj _ZN7rxargon18pin_current_threadEi rx_argon2id_fill_segment rx_argon2id_after_slice rx_direct_mlock rx_direct_mlockall pthread_create pthread_join rx_secure_wipe rx_direct_syscall6
 $(BUILD)/kdf-worker-cancel-tests: $(BUILD)/tests/cifra/dma_worker_cancel.o $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(foreach w,$(KDF_CANCEL_WRAPS),-Wl,--wrap=$(w)) -o $@
 # Independent scalar comparison with actual block computation, real seccomp
 # and locked memory; host DMA and physical CPU inventory are test fixtures.
 $(BUILD)/kdf-seccomp-oracle-tests: $(BUILD)/tests/cifra/parallel_fill.o $(BUILD)/tests/cifra/argon2id_scalar_reference.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/tests/cifra/kdf_topology_fixture.o $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=_ZN7rxargon13physical_cpusEj -o $@
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=_ZN7rxargon13physical_cpusEj -Wl,--wrap=_ZN7rxargon34require_indirect_branch_mitigationEv -o $@
 .PHONY: kdf-seccomp-test
 kdf-seccomp-test: $(BUILD)/kdf-seccomp-tests $(BUILD)/kdf-worker-cancel-tests $(BUILD)/kdf-seccomp-oracle-tests
 	$(BUILD)/kdf-seccomp-tests
@@ -398,3 +398,10 @@ argon2id-masked-native-test: $(BUILD)/argon2-masked-native-tests $(BUILD)/kdf-se
 	$(BUILD)/argon2-masked-native-tests
 	$(BUILD)/kdf-seccomp-oracle-tests
 -include $(BUILD)/tests/cifra/argon2_masked_native.d
+
+$(BUILD)/kdf-cpu-policy-tests: $(BUILD)/tests/cifra/kdf_cpu_policy.o
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: kdf-cpu-policy-test
+kdf-cpu-policy-test: $(BUILD)/kdf-cpu-policy-tests
+	$(BUILD)/kdf-cpu-policy-tests
+-include $(BUILD)/tests/cifra/kdf_cpu_policy.d

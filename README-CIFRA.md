@@ -45,3 +45,5 @@ Veja [saídas sensíveis em ramfs](README-ARMAZENAMENTO-40.md).
 - Proposta #07: checagem redundante no Argon2id, sem mudança de formato. Ver a adenda nas [equações v0.17](equacoes-cifra-v0.17.md) e o alvo `argon2id-integrity-test`.
 
 - [Proposta #08: diversificação temporal e perfil de energia](README-CANAIS-LATERAIS-08.md).
+
+- [Proposta #09: isolamento de núcleos e política de especulação](README-ISOLAMENTO-CPU-09.md).
