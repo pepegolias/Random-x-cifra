@@ -269,7 +269,8 @@ Bytes ctr(const Cipher& cipher,const IV& iv,const Bytes& input){
 
 Bytes Envelope::base() const {
     Bytes out{'R','X','C','I','F','R','1','5'};
-    if(version==PQ_FORMAT_VERSION)out[7]='6';
+    if(version==GRAPH_FORMAT_VERSION)out[7]='7';
+    else if(version==PQ_FORMAT_VERSION)out[7]='6';
     else if(version!=FORMAT_VERSION)throw std::invalid_argument("Versao de arquivo invalida");
     for(uint32_t n:{version,MEMORY_KIB,PASSES,policy.lanes})put32(out,n);
     put64(out,plain_size);
@@ -283,10 +284,10 @@ Bytes Envelope::serialize() const {
     Bytes out=base();append(out,ciphertext);append(out,tag);if(version==FORMAT_VERSION)append(out,aead_tag);return out;
 }
 Envelope Envelope::parse(const Bytes& data) {
-    if(data.size()<HEADER_SIZE+32 || !equal(data.data(),reinterpret_cast<const uint8_t*>("RXCIFR1"),7) || (data[7]!='5'&&data[7]!='6'))
+    if(data.size()<HEADER_SIZE+32 || !equal(data.data(),reinterpret_cast<const uint8_t*>("RXCIFR1"),7) || (data[7]!='5'&&data[7]!='6'&&data[7]!='7'))
         throw std::runtime_error("Falha de autenticacao");
     auto p=data.data();
-    const uint32_t version=data[7]=='5'?FORMAT_VERSION:PQ_FORMAT_VERSION;
+    const uint32_t version=data[7]=='5'?FORMAT_VERSION:(data[7]=='6'?PQ_FORMAT_VERSION:GRAPH_FORMAT_VERSION);
     if(load32(p+8)!=version || load32(p+12)!=MEMORY_KIB || load32(p+16)!=PASSES || load32(p+20)<1 || load32(p+20)>64)
         throw std::runtime_error("Falha de autenticacao");
     Envelope e;e.version=version;e.plain_size=load64(p+24);
@@ -299,7 +300,7 @@ Envelope Envelope::parse(const Bytes& data) {
     if(!valid_day(e.day)||!e.group||!e.user)throw std::invalid_argument("Falha de autenticacao");
     std::copy_n(p+1368,e.iv.size(),e.iv.begin());
     e.policy=Policy::parse(Bytes(p+2392,p+2520));e.pow_nonce=load64(p+2520);
-    if(load32(p+20)!=e.policy.lanes)throw std::runtime_error("Falha de autenticacao");
+    if(load32(p+20)!=e.policy.lanes||(version==GRAPH_FORMAT_VERSION&&e.policy.lanes<4))throw std::runtime_error("Falha de autenticacao");
     std::copy_n(p+2528,32,e.gate.begin());
     e.ciphertext.assign(p+HEADER_SIZE,p+HEADER_SIZE+cipher_size);
     std::copy_n(p+HEADER_SIZE+cipher_size,32,e.tag.begin());
@@ -309,7 +310,7 @@ Envelope Envelope::parse(const Bytes& data) {
 Bytes work_block(const Envelope& e){
     const char domain[]="RXC/BLOCK/v15";
     Bytes out(domain,domain+std::strlen(domain));
-    if(e.version==PQ_FORMAT_VERSION)out.back()='6';
+    if(e.version!=FORMAT_VERSION)out.back()=char('0'+e.version%10);
     Bytes base=e.base();append(out,base);return out;
 }
 static Key randomx_result(const Bytes& input,const Key& root,bool portable){
@@ -328,7 +329,7 @@ static void pq_wide_kdf(const char* label,const Bytes& input,const Salt& salt,ui
 static Target target_commitment(const Key& result,const Bytes& block,const Salt& salt,uint32_t version){
     BytesGuard input;append(input.value,result);append(input.value,block);
     Target out{};
-    if(version==PQ_FORMAT_VERSION)pq_wide_kdf("RXC/TARGET/v16",input.value,salt,out.data(),out.size());
+    if(version!=FORMAT_VERSION)pq_wide_kdf("RXC/TARGET/v16",input.value,salt,out.data(),out.size());
     else rxargon::hash("RXC/TARGET/v15",input.value.data(),input.value.size(),out.data(),out.size());
     return out;
 }
@@ -336,12 +337,12 @@ static rxsecure::DerivedKeys cipher_keys(const Key& root,const Key& result,const
     BytesGuard context;append(context.value,root);append(context.value,target);append(context.value,block);
     rxsecure::Split kdk(1280);
     {
-        Key pre=version==PQ_FORMAT_VERSION
+        Key pre=version!=FORMAT_VERSION
             ?rxwide::argon_v16(result,salt.data(),salt.size(),context.value.data(),context.value.size())
             :rxwide::argon(result,"RXC/WIDE-KDK/v15",context.value.data(),context.value.size());
         Bytes input(pre.begin(),pre.end());append(input,block);
         Key output;
-        if(version==PQ_FORMAT_VERSION)pq_wide_kdf("RXC/KDK/v16",input,salt,output.data(),output.size());
+        if(version!=FORMAT_VERSION)pq_wide_kdf("RXC/KDK/v16",input,salt,output.data(),output.size());
         else rxargon::hash("RXC/KDK/v15",input.data(),input.size(),output.data(),output.size());
         kdk.capture(output.data(),output.size());
     }
@@ -360,7 +361,8 @@ static Hash authentication(const Envelope& e,const rxsecure::Split& mac_key,cons
 Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_target,const IvAssignment& assignment,uint32_t sequence,const Access& access,bool portable){
     if(access.policy().lanes!=rxargon::topology_lanes())throw std::runtime_error("Politica nao corresponde aos nucleos fisicos disponiveis; assine novo perfil");
     if(plain.size()>MAX_PLAIN)throw std::runtime_error("Limite por arquivo: 64 MiB");
-    e.version=PQ_FORMAT_VERSION;
+    e.version=GRAPH_FORMAT_VERSION;
+    if(access.policy().lanes<4)throw std::runtime_error("RXCIFR17 requer pelo menos quatro faixas isoladas");
     e.plain_size=plain.size();
     e.day=assignment.day;e.group=assignment.group;e.user=assignment.user;e.sequence=sequence;
     e.iv=message_iv(assignment,sequence);
@@ -369,7 +371,7 @@ Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_
     e.salt_box=wrap_salt(e.salt,access.pepper());
     prepare_gate(e,access);
     const Bytes aad=e.base();
-    rxargon::BoundContext bound(access.pepper(),aad.data(),aad.size(),e.policy.lanes,e.policy.cache_lanes);
+    rxargon::BoundContext bound(access.pepper(),aad.data(),aad.size(),e.policy.lanes,e.policy.cache_lanes,e.version==GRAPH_FORMAT_VERSION);
     rxargon::Operation admission;
     const Bytes block=work_block(e);
     KeyGuard root;root.value=initial_state(key,e.salt);
@@ -391,7 +393,7 @@ bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,B
     verify_gate(e,access);
     Salt recovered_salt=unwrap_salt(e.salt_box,access.pepper());
     const Bytes aad=e.base();
-    rxargon::BoundContext bound(access.pepper(),aad.data(),aad.size(),e.policy.lanes,e.policy.cache_lanes);
+    rxargon::BoundContext bound(access.pepper(),aad.data(),aad.size(),e.policy.lanes,e.policy.cache_lanes,e.version==GRAPH_FORMAT_VERSION);
     rxargon::Operation admission;
     const Bytes block=work_block(e);
     KeyGuard root;root.value=initial_state(key,recovered_salt);
@@ -399,13 +401,13 @@ bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,B
     KeyGuard commitment;commitment.value=target_commitment(rx.value,block,recovered_salt,e.version);
     const bool target_ok=equal(commitment.value.data(),secret_target.data(),secret_target.size());
     auto keys=cipher_keys(root.value,rx.value,secret_target,block,recovered_salt,e.version);
-    Hash tag=e.version==PQ_FORMAT_VERSION
+    Hash tag=e.version!=FORMAT_VERSION
         ?pq_tag(keys.mac,aad,Bytes(secret_target.begin(),secret_target.end()),e.ciphertext)
         :authentication(e,keys.mac,secret_target);
     const bool tag_ok=equal(tag.data(),e.tag.data(),32);
     if(!(target_ok & tag_ok))return false;
     Bytes inner;
-    if(e.version==PQ_FORMAT_VERSION)inner=pq_stream(keys.aead,e.challenge,e.ciphertext);
+    if(e.version!=FORMAT_VERSION)inner=pq_stream(keys.aead,e.challenge,e.ciphertext);
     else if(!aead_open(keys.aead,e.challenge,aad,e.ciphertext,e.aead_tag,inner))return false;
     keys.aead.clear();
     Cipher cipher(keys.dek);keys.dek.clear();BytesGuard recovered_guard;

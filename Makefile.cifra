@@ -33,7 +33,7 @@ RETPOLINE_C = $(if $(findstring clang,$(shell $(CC) --version | head -1)),-mretp
 RETPOLINE_CXX = $(if $(findstring clang,$(shell $(CXX) --version | head -1)),-mretpoline,-mindirect-branch=thunk-inline)
 $(BUILD)/src/argon2id_fill.o $(BUILD)/src/argon2_core.o: CFLAGS += $(RETPOLINE_C) -fcf-protection=none -fcf-protection=branch -fno-jump-tables
 $(BUILD)/src/argon2id_hash.o $(BUILD)/src/cpu_hardening.o: CXXFLAGS += $(RETPOLINE_CXX) -fcf-protection=none -fcf-protection=branch -fno-jump-tables
-RX_CPP = cpu_hardening platform_dma dma_watch aes_hash bytecode_machine cpu dataset dataset_jit_guard soft_aes vm_interpreted allocator assembly_generator_x86 instruction randomx superscalar vm_compiled vm_interpreted_light argon2_generator argon2id_hash memory_pool wide_state split_crypto instructions_portable virtual_machine vm_compiled_light jit_compiler_x86
+RX_CPP = argon2_traffic_pages cpu_hardening platform_dma dma_watch aes_hash bytecode_machine cpu dataset dataset_jit_guard soft_aes vm_interpreted allocator assembly_generator_x86 instruction randomx superscalar vm_compiled vm_interpreted_light argon2_generator argon2id_hash memory_pool wide_state split_crypto instructions_portable virtual_machine vm_compiled_light jit_compiler_x86
 RX_C = secure_memory direct_syscalls direct_syscall_raw argon2id_fill argon2_ref argon2_ssse3 argon2_avx2 virtual_memory argon2_core reciprocal blake2/blake2b
 RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/src/jit_compiler_x86_static.o $(BUILD)/src/split_consume.o
 CIFRA_OBJ = $(BUILD)/cifra/pq_transport.o $(BUILD)/cifra/cpu_entropy.o $(BUILD)/cifra/cost_verifier.o $(BUILD)/cifra/opaque_volume.o $(BUILD)/cifra/session_ratchet.o $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/instance_entropy.o $(BUILD)/cifra/signed_seed.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
@@ -66,7 +66,7 @@ $(BUILD)/librandomx.a: $(RX_OBJ)
 $(BUILD)/librandomx-cifra.a: $(CIFRA_OBJ)
 	rm -f $@
 	$(AR) rcs $@ $^
-CLI_OBJ = $(BUILD)/cifra/power_guard.o $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
+CLI_OBJ = $(BUILD)/cifra/memory_encryption.o $(BUILD)/cifra/power_guard.o $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
 INTEGRITY_OBJ = $(BUILD)/cifra/execution_integrity.o $(BUILD)/cifra/execution_integrity_stamp.o
 INTEGRITY_LD = -Wl,--defsym,__rxc_text_start=ADDR\(.text\),--defsym,__rxc_text_end=ADDR\(.text\)+SIZEOF\(.text\),-z,now,-z,relro
 SEAL_ELF = tools/seal_cifra_elf.py
@@ -487,3 +487,17 @@ $(BUILD)/power-guard-tests: $(BUILD)/tests/cifra/power_guard.o $(BUILD)/cifra/po
 power-guard-test: $(BUILD)/power-guard-tests
 	$(BUILD)/power-guard-tests
 -include $(BUILD)/tests/cifra/power_guard.d
+
+$(BUILD)/memory-encryption-tests: $(BUILD)/tests/cifra/memory_encryption.o $(BUILD)/cifra/memory_encryption.o
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: memory-encryption-test
+memory-encryption-test: $(BUILD)/memory-encryption-tests
+	$(BUILD)/memory-encryption-tests
+-include $(BUILD)/tests/cifra/memory_encryption.d
+
+$(BUILD)/argon2-traffic-pages-tests: $(BUILD)/tests/cifra/argon2_traffic_pages.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=mremap -o $@
+.PHONY: argon2-traffic-pages-test
+argon2-traffic-pages-test: $(BUILD)/argon2-traffic-pages-tests
+	$(BUILD)/argon2-traffic-pages-tests
+-include $(BUILD)/tests/cifra/argon2_traffic_pages.d

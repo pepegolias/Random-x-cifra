@@ -1,4 +1,5 @@
 #include "pq_transport.hpp"
+#include "memory_encryption.hpp"
 #include "power_guard.hpp"
 #include "execution_integrity.hpp"
 #include "cifra.hpp"
@@ -262,7 +263,7 @@ static int run_main(int argc,char** argv){
     try{
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
-        if(command=="--version"){std::cout<<"RandomX-Cifra review38-r3-candidate (Intel PMR platform qualification pending) / cifra v0.17 / RXCIFR16 (le RXCIFR15) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
+        if(command=="--version"){std::cout<<"RandomX-Cifra review38-r3-candidate (Intel PMR platform qualification pending) / cifra v0.17 / RXCIFR17 (le RXCIFR15/16) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
         if(command=="--security-check"){
             std::ifstream smt("/sys/devices/system/cpu/smt/active");
             int enabled=-1;
@@ -484,7 +485,7 @@ static int run_main(int argc,char** argv){
             rxplatform::DmaWatch watch;
             auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
             auto archive=[](const cifra::Bytes& v){
-                return v.size()>=cifra::HEADER_SIZE&&std::memcmp(v.data(),"RXCIFR1",7)==0&&(v[7]=='5'||v[7]=='6');
+                return v.size()>=cifra::HEADER_SIZE&&std::memcmp(v.data(),"RXCIFR1",7)==0&&(v[7]=='5'||v[7]=='6'||v[7]=='7');
             };
             check();cifra::Access access;
             if(pack){
@@ -492,7 +493,7 @@ static int run_main(int argc,char** argv){
                 if(capacity>cifra::opaque::MAX_CAPACITY)throw std::invalid_argument("Capacidade de slot excedida");
                 const auto a=read_file(args.get("--first"),size_t(capacity),check);
                 const auto b=read_file(args.get("--second"),size_t(capacity),check);
-                if(!archive(a)||!archive(b))throw std::invalid_argument("Informe dois arquivos RXCIFR15/16 ja cifrados");
+                if(!archive(a)||!archive(b))throw std::invalid_argument("Informe dois arquivos RXCIFR15/16/17 ja cifrados");
                 SecretBytes ca,cb;
                 ca.value=read_file(args.get("--first-key"),1280,check);
                 cb.value=read_file(args.get("--second-key"),1280,check);
@@ -571,7 +572,7 @@ static int run_main(int argc,char** argv){
             }
             auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_PLAIN+cifra::HEADER_SIZE+48,command=="unlock"?Check(output_check):Check{}));
             if(command=="info"){
-                std::cout<<"Formato: RXCIFR"<<e.version<<"\nCifra: v0.16, estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; "<<(e.version==cifra::PQ_FORMAT_VERSION?"ChaCha20 + HMAC-SHA512/256 externo":"AES-256-GCM externo")<<"\nEpoca declarada: "<<e.policy.epoch<<"\nBytes originais: "<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
+                std::cout<<"Formato: RXCIFR"<<e.version<<"\nCifra: v0.16, estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; "<<(e.version!=cifra::FORMAT_VERSION?"ChaCha20 + HMAC-SHA512/256 externo":"AES-256-GCM externo")<<"\nEpoca declarada: "<<e.policy.epoch<<"\nBytes originais: "<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
             }
             if(stopped)return 130;
             cifra::Access access;SecretBytes plain;
@@ -609,6 +610,7 @@ int main(int argc,char** argv){
         return run_main(argc,argv);
     try {
         rxargon::require_indirect_branch_mitigation();
+        cifra::memenc::require_active();
         rxargon::require_branch_history_policy();
         rxsecure::require();
         if(std::signal(SIGPWR,interrupt)==SIG_ERR)

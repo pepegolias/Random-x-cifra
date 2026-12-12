@@ -127,6 +127,11 @@ extern "C" void rx_argon2id_fill_segment(const argon2_instance_t* instance,argon
 extern "C" void rx_argon2id_after_slice(const argon2_instance_t* instance,unsigned pass,unsigned slice){
     if(pass!=0||slice!=1)return;
     if(!instance||instance->type!=Argon2_id)throw std::invalid_argument("Motor exclusivo Argon2id");
+    // With a physical index permutation, flushing the whole protected
+    // reservation subsumes the per-lane half which is no longer contiguous.
+    if(instance->page_stride){
+        rxargon::flush_cache_range(instance->memory,size_t(instance->memory_blocks)*sizeof(block));return;
+    }
     // Called after the slice barrier: every lane has finished its first half.
     for(unsigned lane=0;lane<instance->lanes;++lane)
         rxargon::flush_cache_range(instance->memory+size_t(lane)*instance->lane_length,

@@ -1,4 +1,5 @@
 #include "argon2id_hash.hpp"
+#include "argon2_traffic_pages.hpp"
 #include "argon2id_integrity.hpp"
 #include "argon2id_schedule.hpp"
 #include "cpu_hardening.hpp"
@@ -33,9 +34,9 @@ void check_interruption() {
 InterruptionScope::InterruptionScope(const std::atomic<bool>& flag) noexcept
     :previous_(interruption){interruption=&flag;}
 InterruptionScope::~InterruptionScope(){interruption=previous_;}
-BoundContext::BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p,uint32_t cache_p)
-    :pepper(p),header(h),header_size(n),lanes(main_p),cache_lanes(cache_p){
-    if(bound||p.size()!=32||!h||!n||n>UINT32_MAX||lanes<1||lanes>64||cache_lanes!=lanes)throw std::invalid_argument("Contexto de seguranca invalido");
+BoundContext::BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p,uint32_t cache_p,bool graph_profile)
+    :pepper(p),header(h),header_size(n),lanes(main_p),cache_lanes(cache_p),graph(graph_profile){
+    if(bound||p.size()!=32||!h||!n||n>UINT32_MAX||lanes<1||lanes>64||cache_lanes!=lanes||(graph&&lanes<4))throw std::invalid_argument("Contexto de seguranca invalido");
     bound=this;
 }
 BoundContext::~BoundContext(){bound=nullptr;}
@@ -67,6 +68,7 @@ void initialize_bound(argon2_instance_t* instance,argon2_context* ctx){
     if(instance->type!=Argon2_id)throw std::invalid_argument("Motor exclusivo Argon2id");
     rxsecure::Array<uint8_t,72> seed;
     initial_digest(seed.data(),*ctx,instance->type);
+    instance->graph_profile=bound&&bound->graph;
     instance->context_ptr=ctx;rxa2_fill_first_blocks(seed.data(),instance);
 }
 namespace {
@@ -177,12 +179,42 @@ public:
     ~FillCallbackScope(){inst_.cancel_check=previous_;inst_.cancel_context=context_;}
 };
 }
+// Fixed directed ring: lane L's final block contributes to the first
+// block of lane L+1. Sources are tails, destinations are heads, so writes
+// cannot change any later source even though the order is deterministic.
+void mix_graph_lane(argon2_instance_t& inst,uint32_t pass,uint32_t lane){
+    if(inst.graph_profile!=1||!inst.memory||inst.lanes<4||inst.lanes>64||
+       lane>=inst.lanes||inst.lane_length<8||pass>=inst.passes||
+       uint64_t(inst.lanes)*inst.lane_length!=inst.memory_blocks)
+        throw std::invalid_argument("Mistura transversal Argon2id invalida");
+    const uint32_t next=(lane+1)%inst.lanes;
+    const auto& tail=*rx_matrix_block(&inst,(lane+1)*inst.lane_length-1);
+    auto& head=*rx_matrix_block(&inst,next*inst.lane_length);
+    constexpr char domain[]="RXC/GRAPH/LANE-MIX/v17";
+    rxsecure::Array<uint8_t,sizeof(domain)+12+1024> transcript{};
+    rxsecure::Array<uint8_t,1024> mask{};
+    std::memcpy(transcript.data(),domain,sizeof(domain));
+    unsigned i=sizeof(domain);
+    for(uint32_t x:{pass,lane,next})
+        for(unsigned b=0;b<4;++b)transcript[i++]=uint8_t(x>>(8*b));
+    for(uint64_t word:tail.v)
+        for(unsigned b=0;b<8;++b)transcript[i++]=uint8_t(word>>(8*b));
+    if(blake2b_long(mask.data(),mask.size(),transcript.data(),transcript.size()))
+        throw std::runtime_error("Falha de mistura transversal Argon2id");
+    for(unsigned w=0;w<128;++w)
+        for(unsigned b=0;b<8;++b)head.v[w]^=uint64_t(mask[8*w+b])<<(8*b);
+}
 void fill_parallel(argon2_instance_t& inst){
     if(inst.type!=Argon2_id||!inst.memory||!inst.passes||!inst.lanes||inst.lanes>64||
+       inst.graph_profile>1||(inst.graph_profile&&(inst.lanes<4||inst.passes<4))||
        uint64_t(inst.lane_length)!=uint64_t(4)*inst.segment_length||!inst.segment_length||
        uint64_t(inst.lanes)*inst.lane_length!=inst.memory_blocks||
        uint64_t(inst.memory_blocks)>std::numeric_limits<size_t>::max()/sizeof(block))
         throw std::invalid_argument("Geometria Argon2id invalida");
+    const uint32_t pages=inst.memory_blocks/4;
+    if(inst.page_stride&&(pages<2||inst.memory_blocks%4||inst.page_stride>=pages||
+       inst.page_shift>=pages||rx_page_gcd(inst.page_stride,pages)!=1))
+        throw std::invalid_argument("Permutacao das paginas Argon2id invalida");
     const auto lanes=inst.lanes,passes=inst.passes;
     const size_t matrix_bytes=size_t(inst.memory_blocks)*sizeof(block);
     try {
@@ -195,12 +227,22 @@ void fill_parallel(argon2_instance_t& inst){
         CoordinatorAffinity coordinator(cpus[lanes]);
         require_indirect_branch_mitigation();
         integrity::Progress progress(passes);
+        TrafficPages traffic;
         while(progress.more()) {
             const uint32_t pass=progress.pass();
             for(uint8_t slice=0;slice<4;++slice) {
                 progress.before_slice(pass,slice);
                 cancel.check();cancel.rethrow();
                 integrity::public_work();
+                if(pass!=0||slice>=2){
+                    traffic.refresh(lanes);
+                    cancel.check();cancel.rethrow();
+                }
+                struct Coverage {
+                    argon2_instance_t& i;
+                    Coverage(argon2_instance_t& inst,uint64_t* const* ptr):i(inst){i.coverage=ptr;}
+                    ~Coverage(){i.coverage=nullptr;}
+                } coverage(inst,(pass!=0||slice>=2)?traffic.data():nullptr);
                 SliceMonitor monitor(cancel);
                 FillCallbackScope callbacks(inst,monitor);
                 std::vector<std::unique_ptr<rxsecure::Thread>> workers;
@@ -241,6 +283,13 @@ void fill_parallel(argon2_instance_t& inst){
                 cancel.rethrow();
                 rx_argon2id_after_slice(&inst,pass,slice);
                 progress.after_slice(pass,slice);
+                cancel.check();cancel.rethrow();
+            }
+            if(inst.graph_profile){
+                for(uint32_t lane=0;lane<lanes;++lane){
+                    cancel.check();cancel.rethrow();
+                    mix_graph_lane(inst,pass,lane);
+                }
                 cancel.check();cancel.rethrow();
             }
             progress.after_pass();
@@ -295,6 +344,20 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
     inst.memory_blocks=blocks; inst.segment_length=blocks/(lanes*4);
     inst.lane_length=inst.segment_length*4; inst.lanes=lanes;
     inst.threads=lanes; inst.type=Argon2_id; inst.impl=rx_argon2id_fill_segment;
+    inst.graph_profile=bound&&bound->graph;
+    // Keep the lease and its DMA firewall unchanged. Lay out standalone
+    // matrix pages in a random bijection known only to this instance.
+    const uint32_t pages=blocks/4;
+    const uint32_t lower=pages/4,span=pages/2;
+    for(unsigned attempt=0;attempt<128&&!inst.page_stride;++attempt){
+        uint32_t layout[2];rx_secure_random(layout,sizeof(layout));
+        const uint32_t stride=lower+layout[0]%span;
+        if(rx_page_gcd(stride,pages)==1){
+            inst.page_stride=stride;
+            inst.page_shift=layout[1]%pages;
+        }
+    }
+    if(!inst.page_stride)throw std::runtime_error("Permutacao fisica da matriz indisponivel");
     const auto check=[&](){check_interruption();Operation::check_current_dma();};
     const auto derive_once=[&](uint8_t* candidate){
         ctx.out=candidate;
@@ -305,7 +368,10 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
         block last{};
         rxsecure::Guard last_guard(&last,sizeof(last));
         for(uint32_t lane=0;lane<lanes;++lane)
-            for(size_t i=0;i<128;++i)last.v[i]^=inst.memory[(lane+1)*inst.lane_length-1].v[i];
+            for(size_t i=0;i<128;++i){
+                last.v[i]^=rx_matrix_block(&inst,(lane+1)*inst.lane_length-1)->v[i];
+                if(inst.graph_profile)last.v[i]^=rx_matrix_block(&inst,lane*inst.lane_length)->v[i];
+            }
         uint8_t bytes[1024];
         rxsecure::Guard bytes_guard(bytes,sizeof(bytes));
         for(size_t i=0;i<128;++i)store64(bytes+8*i,last.v[i]);

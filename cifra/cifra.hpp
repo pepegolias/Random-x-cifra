@@ -24,7 +24,7 @@ using Hash = rxsecure::Array<uint8_t, 32>;
 using IV = Block;
 constexpr uint32_t MEMORY_KIB = 1048576, PASSES = 4, LANES = 4, ROUNDS = 320;
 constexpr size_t HEADER_SIZE = 2560, IV_ASSIGNMENT_SIZE = 1044, MAX_PLAIN = 64 * 1024 * 1024;
-constexpr uint32_t FORMAT_VERSION = 15, PQ_FORMAT_VERSION = 16;
+constexpr uint32_t FORMAT_VERSION = 15, PQ_FORMAT_VERSION = 16, GRAPH_FORMAT_VERSION = 17;
 static_assert(MEMORY_KIB>=65536 && PASSES>=4 && LANES>=1,"Security floor");
 
 void wipe(void* data, size_t size) noexcept;

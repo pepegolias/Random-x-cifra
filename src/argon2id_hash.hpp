@@ -15,7 +15,8 @@ public:
     const uint8_t* header;
     size_t header_size;
     const uint32_t lanes,cache_lanes;
-    BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p=LANES,uint32_t cache_p=LANES);
+    const bool graph;
+    BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p=LANES,uint32_t cache_p=LANES,bool graph_profile=false);
     ~BoundContext();
     BoundContext(const BoundContext&)=delete;
     BoundContext& operator=(const BoundContext&)=delete;
@@ -32,6 +33,7 @@ public:
 const BoundContext* binding();
 uint32_t effective_lanes();
 void fill_parallel(argon2_instance_t& instance);
+void mix_graph_lane(argon2_instance_t&,uint32_t pass,uint32_t lane);
 // RFC 9106 H0 including native secret K and associated data X. Also used by
 // the RandomX cache (outlen=0), whose memory construction is not a hash API.
 void initial_digest(uint8_t* out,const argon2_context& ctx,argon2_type type,
