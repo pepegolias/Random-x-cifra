@@ -62,3 +62,6 @@ Veja [integridade do executável Linux](README-INTEGRIDADE-15.md).
 
 Veja [mitigações de especulação no Argon2id](README-ESPECULACAO-16.md).
 Veja [proteção contra suspensão no CLI](README-ENERGIA-17.md).
+
+Veja [perfil de grafo RXCIFR17](README-GRAFO-18.md).
+Veja [qualificação TME/SME e tráfego de cobertura](README-BARRAMENTO-19.md).

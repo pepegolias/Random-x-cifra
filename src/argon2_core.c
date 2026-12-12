@@ -313,13 +313,13 @@ void rxa2_fill_first_blocks(uint8_t *blockhash, const argon2_instance_t *instanc
 		store32(blockhash + ARGON2_PREHASH_DIGEST_LENGTH + 4, l);
 		blake2b_long(blockhash_bytes, ARGON2_BLOCK_SIZE, blockhash,
 			ARGON2_PREHASH_SEED_LENGTH);
-		load_block(&instance->memory[l * instance->lane_length + 0],
+		load_block(rx_matrix_block(instance,l * instance->lane_length),
 			blockhash_bytes);
 
 		store32(blockhash + ARGON2_PREHASH_DIGEST_LENGTH, 1);
 		blake2b_long(blockhash_bytes, ARGON2_BLOCK_SIZE, blockhash,
 			ARGON2_PREHASH_SEED_LENGTH);
-		load_block(&instance->memory[l * instance->lane_length + 1],
+		load_block(rx_matrix_block(instance,l * instance->lane_length+1),
 			blockhash_bytes);
 	}
 	rx_secure_wipe(blockhash_bytes, sizeof(blockhash_bytes));

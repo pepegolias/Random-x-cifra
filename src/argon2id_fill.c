@@ -1,3 +1,5 @@
+#include "argon2_public_traffic.h"
+#include <cpuid.h>
 /*
 Copyright (c) 2018-2019, tevador <tevador@gmail.com>
 
@@ -165,6 +167,26 @@ static inline uint64_t range_mask(uint64_t i,uint64_t n){
         : [m] "=&r"(mask) : [n] "r"(n), [i] "r"(i) : "cc");
     return mask;
 }
+static int has_clwb(void){
+    unsigned a,b,c,d;
+    return __get_cpuid_count(7,0,&a,&b,&c,&d) && (b&(1u<<24));
+}
+__attribute__((target("clwb"))) static void writeback_public(const void* p){_mm_clwb((void*)p);}
+static inline void decoy(volatile uint64_t* page0,volatile uint64_t* page1,
+                         uint32_t ordinal,uint32_t public_phase,int clwb){
+    const unsigned a=rx_traffic_offset(ordinal,public_phase);
+    const unsigned b=rx_traffic_offset(ordinal,public_phase+23u);
+    // Only public scratch is flushed or written back. Never CLWB a key or
+    // intentionally push a real Argon2id block out to the memory bus.
+    _mm_clflush((const void*)(page0+a));
+    _mm_clflush((const void*)(page1+b));
+    _mm_mfence();
+    const uint64_t fetched0=page0[a], fetched1=page1[b];
+    page1[b]=fetched0^fetched1^ordinal;
+    if(clwb)writeback_public((const void*)(page1+b));
+    else _mm_clflush((const void*)(page1+b));
+    _mm_sfence();
+}
 int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 	argon2_position_t position) {
 	block *ref_block = NULL, *curr_block = NULL;
@@ -186,7 +208,7 @@ int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 
     if (!instance || !instance->memory || !instance->lanes ||
         instance->segment_length<2 || position.lane>=instance->lanes ||
-        position.pass>=instance->passes || position.slice>=4 ||
+        position.pass>=instance->passes || position.slice>=4 || instance->graph_profile>1 ||
         (uint64_t)instance->segment_length*4!=instance->lane_length ||
         (uint64_t)instance->lane_length*instance->lanes!=instance->memory_blocks)
         return -1;
@@ -195,6 +217,9 @@ int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
     if (instance->cancel_check && instance->cancel_check(instance->cancel_context))
         goto cleanup;
     const int independent = position.pass == 0 && position.slice < 2;
+    __attribute__((aligned(4096))) uint64_t public_pages[2][512];
+    const int clwb=independent?0:has_clwb();
+    if(!independent&&!instance->coverage)memset(public_pages,0,sizeof(public_pages));
     if (independent) {
         memset(&address_block, 0, sizeof(address_block));
         memset(&input_block, 0, sizeof(input_block));
@@ -250,7 +275,10 @@ int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
                 next_addresses(&address_block, &input_block, &zero_block, &jitter, rng);
             pseudo_rand = address_block.v[i % ARGON2_ADDRESSES_IN_BLOCK];
         } else {
-            pseudo_rand = instance->memory[safe_prev].v[0];
+            uint64_t* const* cover=instance->coverage;
+            decoy(cover?cover[2u*position.lane]:public_pages[0],
+                  cover?cover[2u*position.lane+1]:public_pages[1],i,position.public_jitter_seed,clwb);
+            pseudo_rand = rx_matrix_block(instance,(uint32_t)safe_prev)->v[0];
         }
 
 		/* 1.2.2 Computing the lane of the reference block */
@@ -272,22 +300,31 @@ int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
         const uint64_t lane_mask=range_mask(ref_lane,instance->lanes);
         const uint64_t ref_mask=range_mask(ref_index,instance->lane_length);
         if (!(lane_mask&ref_mask)) {result=-1;goto cleanup;}
-        ref_block=instance->memory+instance->lane_length*(ref_lane&lane_mask)+(ref_index&ref_mask);
-        curr_block=instance->memory+safe_curr;
+        ref_block=rx_matrix_block(instance,(uint32_t)(instance->lane_length*(ref_lane&lane_mask)+(ref_index&ref_mask)));
+        curr_block=rx_matrix_block(instance,(uint32_t)safe_curr);
+        uint64_t ancestry=0;
+        if(instance->graph_profile)
+            ancestry=ref_block->v[127]*UINT64_C(0x9e3779b97f4a7c15)+
+                     rx_matrix_block(instance,(uint32_t)safe_prev)->v[0]*UINT64_C(0xd6e8feb86659fd93)+ref_block->v[0];
 		if (ARGON2_VERSION_10 == instance->version) {
 			/* version 1.2.1 and earlier: overwrite, not XOR */
-			fill_block(instance->memory + safe_prev, ref_block, curr_block, 0, &jitter, rng);
+			fill_block(rx_matrix_block(instance,(uint32_t)safe_prev), ref_block, curr_block, 0, &jitter, rng);
 		}
 		else {
 			if (0 == position.pass) {
-				fill_block(instance->memory + safe_prev, ref_block,
+				fill_block(rx_matrix_block(instance,(uint32_t)safe_prev), ref_block,
 					curr_block, 0, &jitter, rng);
 			}
 			else {
-				fill_block(instance->memory + safe_prev, ref_block,
+				fill_block(rx_matrix_block(instance,(uint32_t)safe_prev), ref_block,
 					curr_block, 1, &jitter, rng);
 			}
 		}
+        if(instance->graph_profile){
+            // Feed a 64-bit weighted ancestry checksum into the block state.
+            // This is a deterministic dependency, not an authenticity tag.
+            curr_block->v[127]^=ancestry;
+        }
         _mm_lfence();
 	}
     if (instance->cancel_check) instance->cancel_check(instance->cancel_context);

@@ -55,6 +55,10 @@ int main(){try{
  check(legacy.size()==HEADER_SIZE+16+48&&Envelope::parse(legacy).version==15,"legacy wire format retained");
  e.version=16;const auto modern=e.serialize();
  check(modern.size()==HEADER_SIZE+16+32&&Envelope::parse(modern).serialize()==modern,"v16 canonical with full 32-byte tag");
+ e.version=17;const auto graph=e.serialize();
+ check(Envelope::parse(graph).serialize()==graph&&Envelope::parse(graph).version==17,"v17 graph format canonical");
+ e.policy.lanes=e.policy.cache_lanes=3;
+ rejects([&]{Envelope::parse(e.serialize());},"v17 rejects fewer than four lanes");
  auto bad=modern;bad[7]='5';rejects([&]{Envelope::parse(bad);},"version relabel rejected");
  bad=modern;bad.pop_back();rejects([&]{Envelope::parse(bad);},"truncated tag rejected");
  const Bytes seed(pq::SEED,0x33),other_seed(pq::SEED,0x34),master(pq::MASTER,0xcc),recovery(pq::RECOVERY,0x56);
