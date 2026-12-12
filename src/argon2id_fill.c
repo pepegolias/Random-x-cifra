@@ -39,13 +39,67 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "argon2.h"
 #include "argon2_core.h"
 #include "secure_memory.h"
+#ifdef RX_MASKED_ARGON2
+#include "argon2id_masked.h"
+#else
+typedef struct rx_mask_rng rx_mask_rng;
+#endif
 
 #include "blake2/blamka-round-avx2.h"
 #include "blake2/blake2-impl.h"
 #include "blake2/blake2.h"
 
+int rx_argon2id_masked_enabled(void) {
+#ifdef RX_MASKED_ARGON2
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+/* Timing diversification only. PRNG and arithmetic consume no secret data.
+ * Keep this inline and bounded; it does not mask SIMD register values. */
+static inline void public_jitter(uint32_t* seed) {
+    uint32_t x=*seed;
+    if (!x) return; /* raw reference/standalone callers without a schedule */
+    x^=x<<13; x^=x>>17; x^=x<<5;
+    *seed=x;
+    volatile uint32_t scratch=x;
+    for(unsigned n=0;n<(x&7u);++n) scratch=(scratch<<3)^0x5a5a5a5au;
+}
+
+#ifdef RX_MASKED_ARGON2
+// Enter the shares before the first round; combine only at the block boundary.
+static void masked_block(__m256i* state,__m256i* feed,block* out,uint32_t* jitter,rx_mask_rng* rng) {
+    rx_mask_word shares[ARGON2_QWORDS_IN_BLOCK], feed_shares[ARGON2_QWORDS_IN_BLOCK];
+    unsigned indices[16];
+    for(unsigned i=0;i<ARGON2_QWORDS_IN_BLOCK;++i) {
+        uint64_t s,t;
+        memcpy(&s,(const unsigned char*)state+i*sizeof(s),sizeof(s));
+        memcpy(&t,(const unsigned char*)feed+i*sizeof(t),sizeof(t));
+        shares[i]=rx_mask_split(s,rng);
+        feed_shares[i]=rx_mask_split(t,rng);
+    }
+    rx_secure_wipe(state,sizeof(out->v));
+    rx_secure_wipe(feed,sizeof(out->v));
+    for(unsigned row=0;row<8;++row){
+        for(unsigned i=0;i<16;++i)indices[i]=row*16+i;
+        rx_mask_round(shares,indices,rng);
+    }
+    public_jitter(jitter);
+    for(unsigned col=0;col<8;++col){
+        for(unsigned i=0;i<16;++i)indices[i]=(i/2)*16+2*col+(i&1);
+        rx_mask_round(shares,indices,rng);
+    }
+    for(unsigned i=0;i<ARGON2_QWORDS_IN_BLOCK;++i)
+        out->v[i]=rx_mask_join(rx_mask_xor(shares[i],feed_shares[i]));
+    rx_secure_wipe(shares,sizeof(shares));
+    rx_secure_wipe(feed_shares,sizeof(feed_shares));
+}
+#endif
+
 static void fill_state(__m256i* state, const block* ref_block,
-	block* next_block, int with_xor) {
+	block* next_block, int with_xor, uint32_t* jitter, rx_mask_rng* rng) {
 	__m256i block_XY[ARGON2_HWORDS_IN_BLOCK];
 	unsigned int i;
 
@@ -64,11 +118,17 @@ static void fill_state(__m256i* state, const block* ref_block,
 		}
 	}
 
+#ifdef RX_MASKED_ARGON2
+    masked_block(state,block_XY,next_block,jitter,rng);
+#else
+    (void)rng;
+
 	for (i = 0; i < 4; ++i) {
 		BLAKE2_ROUND_1(state[8 * i + 0], state[8 * i + 4], state[8 * i + 1], state[8 * i + 5],
 			state[8 * i + 2], state[8 * i + 6], state[8 * i + 3], state[8 * i + 7]);
 	}
 
+	public_jitter(jitter);
 	for (i = 0; i < 4; ++i) {
 		BLAKE2_ROUND_2(state[0 + i], state[4 + i], state[8 + i], state[12 + i],
 			state[16 + i], state[20 + i], state[24 + i], state[28 + i]);
@@ -79,21 +139,22 @@ static void fill_state(__m256i* state, const block* ref_block,
 		_mm256_storeu_si256((__m256i*)next_block->v + i, state[i]);
 	}
     rx_secure_wipe(block_XY, sizeof(block_XY));
+#endif
 }
 
-static void fill_block(const block* prev,const block* ref,block* next,int with_xor){
+static void fill_block(const block* prev,const block* ref,block* next,int with_xor,uint32_t* jitter,rx_mask_rng* rng){
     __m256i state[ARGON2_HWORDS_IN_BLOCK];
     for(unsigned i=0;i<ARGON2_HWORDS_IN_BLOCK;++i)
         state[i]=_mm256_loadu_si256((const __m256i*)prev->v+i);
-    fill_state(state,ref,next,with_xor);
+    fill_state(state,ref,next,with_xor,jitter,rng);
     rx_secure_wipe(state, sizeof(state));
 }
 
 /* Argon2id addressing shared by the cache and standalone Argon2id calls. */
-static void next_addresses(block *address, block *input, const block *zero) {
+static void next_addresses(block *address, block *input, const block *zero, uint32_t* jitter,rx_mask_rng* rng) {
     ++input->v[6];
-    fill_block(zero, input, address, 0);
-    fill_block(zero, address, address, 0);
+    fill_block(zero, input, address, 0, jitter, rng);
+    fill_block(zero, address, address, 0, jitter, rng);
 }
 
 void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
@@ -103,6 +164,16 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 	uint64_t pseudo_rand, ref_index, ref_lane;
 	uint32_t prev_offset, curr_offset;
 	uint32_t starting_index;
+	uint32_t jitter=position.public_jitter_seed;
+#ifdef RX_MASKED_ARGON2
+    rx_mask_rng masks;
+    masks.next=RX_MASK_WORDS;
+    rx_mask_rng* rng=&masks;
+    const uint32_t check_every=1; // a single masked block is expensive
+#else
+    rx_mask_rng* rng=NULL;
+    const uint32_t check_every=64;
+#endif
 	uint32_t i;
 
 	if (instance == NULL) {
@@ -127,7 +198,7 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 
 	if ((0 == position.pass) && (0 == position.slice)) {
 		starting_index = 2; /* we have already generated the first two blocks */
-        if (independent) next_addresses(&address_block, &input_block, &zero_block);
+        if (independent) next_addresses(&address_block, &input_block, &zero_block, &jitter, rng);
 	}
 
 	/* Offset of the current block */
@@ -145,8 +216,8 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 
 	for (i = starting_index; i < instance->segment_length;
 		++i, ++curr_offset, ++prev_offset) {
-        /* At most 64 completed blocks between cooperative observer checks. */
-        if (i != starting_index && (i - starting_index) % 64 == 0 &&
+        /* Check every block in the masked build, or every 64 otherwise. */
+        if (i != starting_index && (i - starting_index) % check_every == 0 &&
             instance->cancel_check && instance->cancel_check(instance->cancel_context))
             goto cleanup;
 		/*1.1 Rotating prev_offset if needed */
@@ -158,7 +229,7 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 		/* 1.2.1 Taking pseudo-random value from the previous block */
         if (independent) {
             if (i % ARGON2_ADDRESSES_IN_BLOCK == 0)
-                next_addresses(&address_block, &input_block, &zero_block);
+                next_addresses(&address_block, &input_block, &zero_block, &jitter, rng);
             pseudo_rand = address_block.v[i % ARGON2_ADDRESSES_IN_BLOCK];
         } else {
             pseudo_rand = instance->memory[prev_offset].v[0];
@@ -185,21 +256,24 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 		curr_block = instance->memory + curr_offset;
 		if (ARGON2_VERSION_10 == instance->version) {
 			/* version 1.2.1 and earlier: overwrite, not XOR */
-			fill_block(instance->memory + prev_offset, ref_block, curr_block, 0);
+			fill_block(instance->memory + prev_offset, ref_block, curr_block, 0, &jitter, rng);
 		}
 		else {
 			if (0 == position.pass) {
 				fill_block(instance->memory + prev_offset, ref_block,
-					curr_block, 0);
+					curr_block, 0, &jitter, rng);
 			}
 			else {
 				fill_block(instance->memory + prev_offset, ref_block,
-					curr_block, 1);
+					curr_block, 1, &jitter, rng);
 			}
 		}
 	}
     if (instance->cancel_check) instance->cancel_check(instance->cancel_context);
 cleanup:
+#ifdef RX_MASKED_ARGON2
+    rx_secure_wipe(rng,sizeof(*rng));
+#endif
     rx_secure_wipe(&address_block, sizeof(address_block));
     rx_secure_wipe(&input_block, sizeof(input_block));
     rx_secure_wipe(&zero_block, sizeof(zero_block));

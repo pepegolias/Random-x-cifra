@@ -415,6 +415,11 @@ set_property(TARGET randomx-benchmark PROPERTY POSITION_INDEPENDENT_CODE ON)
 set_property(TARGET randomx-benchmark PROPERTY CXX_STANDARD 11)
 
 # Cifra v0.10: 1280-byte state, one protocol, hierarchical IV8192 and CTR-style feed-forward.
+option(RANDOMX_MASKED_ARGON2 "Masked Argon2id block rounds (enabled by default)" ON)
+if(RANDOMX_MASKED_ARGON2)
+  set_property(SOURCE src/argon2id_fill.c APPEND PROPERTY COMPILE_DEFINITIONS RX_MASKED_ARGON2)
+endif()
+
 option(RANDOMX_CIFRA_BUILD "Build the Cifra extension and local CLI" ON)
 if(RANDOMX_CIFRA_BUILD)
   find_package(Threads REQUIRED)

@@ -107,6 +107,7 @@ typedef struct Argon2_position_t {
 	uint32_t lane;
 	uint8_t slice;
 	uint32_t index;
+	uint32_t public_jitter_seed; /* not an Argon2 input or reference index */
 } argon2_position_t;
 
 /*Struct that holds the inputs for thread handling FillSegment*/

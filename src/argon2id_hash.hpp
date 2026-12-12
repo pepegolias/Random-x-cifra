@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "argon2_core.h"
+extern "C" int rx_argon2id_masked_enabled(void);
 namespace rxsecure { class Split; }
 namespace rxargon {
 constexpr uint32_t MEMORY_KIB=1048576, PASSES=4, LANES=4;
