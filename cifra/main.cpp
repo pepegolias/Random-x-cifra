@@ -150,7 +150,12 @@ rxsecure::Array<uint8_t,32> read_pepper_pipe(const std::string& value,const Chec
     if(stopped||trailing!=0){throw std::runtime_error("Pepper deve conter exatamente 32 bytes e EOF");}
     return pepper;
 }
-void help(){std::cout<<R"(RandomX-Cifra review38-policy-fork-20261126 (base 15.1.0; isolated recovery) | cifra v0.17 | CTR-FF8192 + AES-256-GCM + Argon2id MAC | Linux x86-64
+constexpr const char* cipher_version="v0.17";
+constexpr const char* container_format="RXCIFR15";
+void identify(){
+    std::cout<<"RandomX-Cifra "<<cipher_version<<" | "<<container_format<<" | WAV\n";
+}
+void help(){identify();std::cout<<R"(
 
   authority-gen --secret-out autoridade.key --public-out autoridade.pub
   policy-sign --authority-key autoridade.key --epoch N --out politica.bin [--lanes N]
@@ -232,7 +237,7 @@ static int run_main(int argc,char** argv){
     try{
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
-        if(command=="--version"){std::cout<<"RandomX-Cifra review38-dma-20261209 (R3 kernel provider pending) / cifra v0.17 / RXCIFR15 / pepper e memoria protegida obrigatorios\n";return 0;}
+        if(command=="--version"){identify();return 0;}
         if(command=="--security-check"){
             rxargon::Operation admission;
             struct Region {
@@ -390,7 +395,7 @@ static int run_main(int argc,char** argv){
             }
             if(command=="info"){
                 auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_PLAIN+cifra::HEADER_SIZE+48));
-                std::cout<<"Formato: RXCIFR15\nCifra: v0.16, estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; AES-256-GCM externo\nEpoca declarada: "<<e.policy.epoch<<"\nBytes originais: "<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
+                std::cout<<"Formato: "<<container_format<<"\nCifra: "<<cipher_version<<", estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; AES-256-GCM externo\nEpoca declarada: "<<e.policy.epoch<<"\nBytes originais: "<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
             }
             if(stopped)return 130;
             cifra::Access access;SecretBytes plain;
