@@ -1,4 +1,4 @@
-# Fonte opcional de seed assinada da #39
+# Seed assinada da #39 no caminho de VM
 
 A seed de 32 bytes entra como **uma contribuição extra para cada novo
 sal**. Ela é misturada com um separador de domínio, os 64 bytes do
@@ -10,11 +10,12 @@ entropia por si só.
 
 ## Ativação e confiança
 
-- Por padrão a fonte fica desligada. No caminho de microVM, a aplicação
-  tenta ler `/etc/randomx-cifra/seed-ed25519.pub` (32 bytes brutos, dono
-  root, sem escrita para grupo/outros). Sem esse arquivo, continua com
-  a derivação local. Se ele existe, falha de transporte, assinatura, ou
-  mudança de VMGenID causam recusa; não há alternativa silenciosa.
+- Na ponta reconciliada, o caminho VM exige o pin Ed25519 do host
+  em /etc/randomx-cifra/seed-ed25519.pub (32 bytes, dono root, sem
+  escrita para grupo/outros), além do VMGenID válido. Pin ausente,
+  serviço indisponível, falha de assinatura ou mudança de geração
+  recusam a operação: não há fallback local. No caminho nativo não
+  há consulta ao assinador.
 - A conexão é apenas pelo socket Unix `/run/randomx-cifra/seed.sock`,
   ligado a um processo root de confiança. O supervisor local liga esse
   socket a um canal autenticado e privado para o assinador **fora** do
@@ -35,8 +36,11 @@ entropia por si só.
 
 ## Protocolo v1 (bytes, sem separadores)
 
-Pedido (56): literal ASCII `RXSREQ01`, VMGenID de 16 bytes, desafio de
-32 bytes gerado separadamente pelo CSPRNG local do convidado.
+Pedido (56): literal ASCII RXSREQ01, VMGenID de 16 bytes e
+desafio de 32 bytes. O desafio é BLAKE2b-256 do domínio de desafio
+com NUL, VMGenID, CSPRNG local, amostra da CPU e os dois TSC em LE64,
+conforme a [equação v3](EQUACOES-RECONCILIACAO.md#salt-v3-vigente-04-13-20-31-e-39).
+O assinador só recebe o digest, não os materiais brutos.
 
 Resposta (152): literal ASCII `RXSRSP01`, os mesmos 16 bytes de VMGenID
 e 32 bytes de desafio, seed de 32 bytes, assinatura Ed25519 de 64 bytes
