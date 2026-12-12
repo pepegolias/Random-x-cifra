@@ -59,6 +59,8 @@ src/vm_interpreted_light.cpp
 src/argon2_core.c
 src/argon2_generator.cpp
 src/argon2id_hash.cpp
+src/argon2_vector_clear.S
+src/argon2_dram.cpp
 src/argon2_ksm.cpp
 src/argon2_traffic_pages.cpp
 src/cpu_hardening.cpp

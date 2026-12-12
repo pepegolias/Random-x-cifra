@@ -1,3 +1,4 @@
+#include "argon2_vector_clear.h"
 #include "argon2_public_traffic.h"
 #include <cpuid.h>
 /*
@@ -144,19 +145,20 @@ static void fill_state(__m256i* state, const block* ref_block,
 #endif
 }
 
-static void fill_block(const block* prev,const block* ref,block* next,int with_xor,uint32_t* jitter,rx_mask_rng* rng){
+static void fill_block(const block* prev,const block* ref,block* next,int with_xor,uint32_t* jitter,rx_mask_rng* rng,int wide){
     __m256i state[ARGON2_HWORDS_IN_BLOCK];
     for(unsigned i=0;i<ARGON2_HWORDS_IN_BLOCK;++i)
         state[i]=_mm256_loadu_si256((const __m256i*)prev->v+i);
     fill_state(state,ref,next,with_xor,jitter,rng);
     rx_secure_wipe(state, sizeof(state));
+    rx_argon_vector_clear(wide);
 }
 
 /* Argon2id addressing shared by the cache and standalone Argon2id calls. */
-static void next_addresses(block *address, block *input, const block *zero, uint32_t* jitter,rx_mask_rng* rng) {
+static void next_addresses(block *address, block *input, const block *zero, uint32_t* jitter,rx_mask_rng* rng,int wide) {
     ++input->v[6];
-    fill_block(zero, input, address, 0, jitter, rng);
-    fill_block(zero, address, address, 0, jitter, rng);
+    fill_block(zero, input, address, 0, jitter, rng,wide);
+    fill_block(zero, address, address, 0, jitter, rng,wide);
 }
 
 /* Do not let compiler branches select the transient load address. CMP/SBB
@@ -206,12 +208,14 @@ int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 #endif
 	uint32_t i;
 
+    // GCC/Clang's feature query includes the OS xstate enabling bits.
+    const int wide=__builtin_cpu_supports("avx512f")!=0;
     if (!instance || !instance->memory || !instance->lanes ||
         instance->segment_length<2 || position.lane>=instance->lanes ||
         position.pass>=instance->passes || position.slice>=4 || instance->graph_profile>1 ||
         (uint64_t)instance->segment_length*4!=instance->lane_length ||
         (uint64_t)instance->lane_length*instance->lanes!=instance->memory_blocks)
-        return -1;
+        {rx_argon_vector_clear(wide);return -1;}
     int result=0;
 
     if (instance->cancel_check && instance->cancel_check(instance->cancel_context))
@@ -235,7 +239,7 @@ int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 
 	if ((0 == position.pass) && (0 == position.slice)) {
 		starting_index = 2; /* we have already generated the first two blocks */
-        if (independent) next_addresses(&address_block, &input_block, &zero_block, &jitter, rng);
+        if (independent) next_addresses(&address_block, &input_block, &zero_block, &jitter, rng,wide);
 	}
 
 	/* Offset of the current block */
@@ -272,7 +276,7 @@ int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
         const uint64_t safe_curr=curr_offset&curr_mask;
         if (independent) {
             if (i % ARGON2_ADDRESSES_IN_BLOCK == 0)
-                next_addresses(&address_block, &input_block, &zero_block, &jitter, rng);
+                next_addresses(&address_block, &input_block, &zero_block, &jitter, rng,wide);
             pseudo_rand = address_block.v[i % ARGON2_ADDRESSES_IN_BLOCK];
         } else {
             uint64_t* const* cover=instance->coverage;
@@ -308,16 +312,16 @@ int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
                      rx_matrix_block(instance,(uint32_t)safe_prev)->v[0]*UINT64_C(0xd6e8feb86659fd93)+ref_block->v[0];
 		if (ARGON2_VERSION_10 == instance->version) {
 			/* version 1.2.1 and earlier: overwrite, not XOR */
-			fill_block(rx_matrix_block(instance,(uint32_t)safe_prev), ref_block, curr_block, 0, &jitter, rng);
+			fill_block(rx_matrix_block(instance,(uint32_t)safe_prev), ref_block, curr_block, 0, &jitter, rng,wide);
 		}
 		else {
 			if (0 == position.pass) {
 				fill_block(rx_matrix_block(instance,(uint32_t)safe_prev), ref_block,
-					curr_block, 0, &jitter, rng);
+					curr_block, 0, &jitter, rng,wide);
 			}
 			else {
 				fill_block(rx_matrix_block(instance,(uint32_t)safe_prev), ref_block,
-					curr_block, 1, &jitter, rng);
+					curr_block, 1, &jitter, rng,wide);
 			}
 		}
         if(instance->graph_profile){
@@ -335,5 +339,9 @@ cleanup:
     rx_secure_wipe(&address_block, sizeof(address_block));
     rx_secure_wipe(&input_block, sizeof(input_block));
     rx_secure_wipe(&zero_block, sizeof(zero_block));
+    __attribute__((aligned(64))) uint8_t saved[512];
+    rx_argon_vector_clear(wide);
+    if(rx_argon_vector_check_xmm(saved))result=-1;
+    rx_argon_vector_clear(wide);
     return result;
 }

@@ -1,5 +1,6 @@
 // Synthetic local checks for fail-closed publication, never a hardware fault test.
 #include "argon2id_integrity.hpp"
+#include "argon2_dram.hpp"
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -60,6 +61,31 @@ int main(){try{
             require(matrix==M{}&&output==O{},"failed derivation was not wiped");
         }
         require(calls==2,"expected exactly two work executions");
+    }
+    {
+        alignas(64) M sentinel{};
+        rxargon::dram::seed_guard(sentinel.data(),rxargon::dram::Top);
+        require(rxargon::dram::guard_intact(sentinel.data(),rxargon::dram::Top),"sentinel accepts its complete pattern");
+        sentinel.front()^=1;
+        require(!rxargon::dram::guard_intact(sentinel.data(),rxargon::dram::Top),"first corrupted byte refused");
+        rxargon::dram::seed_guard(sentinel.data(),rxargon::dram::Bottom);
+        sentinel.back()^=1;
+        require(!rxargon::dram::guard_intact(sentinel.data(),rxargon::dram::Bottom),"last corrupted byte refused");
+    }
+    for(bool fault:{false,true}){
+        M matrix{};O out{};unsigned calls=0;
+        auto compute=[&](uint8_t* candidate){
+            ++calls;matrix.fill(0x47);std::fill_n(candidate,out.size(),0xa7);
+            if(fault&&calls==3)candidate[0]^=1;
+        };
+        auto run=[&]{verify(matrix.data(),matrix.size(),out.data(),out.size(),[](){},compute,true);};
+        if(fault){
+            rejected(run,"third computation mismatch rejected");
+            require(out==O{}&&matrix==M{},"third-computation failure wipes output and matrix");
+        }else{
+            run();require(out[0]==0xa7,"restricted profile preserves output");
+        }
+        require(calls==3,"restricted profile performs three complete computations");
     }
     std::printf("PASS %u integrity checks; synthetic faults, no physical injection\n",checks);
     return 0;

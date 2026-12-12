@@ -1,6 +1,7 @@
 #include "argon2id_hash.hpp"
 #include "argon2_traffic_pages.hpp"
 #include "argon2_ksm.hpp"
+#include "argon2_vector_clear.h"
 #include "argon2id_integrity.hpp"
 #include "argon2id_schedule.hpp"
 #include "cpu_hardening.hpp"
@@ -307,6 +308,23 @@ void fill_parallel(argon2_instance_t& inst){
                 progress.after_slice(pass,slice);
                 cancel.check();cancel.rethrow();
             }
+            // Workers have joined. Mirror two lane tails, traverse the
+            // protected memory, and re-check without early mismatch exit.
+            const uint32_t last0=inst.lane_length-1,last1=inst.memory_blocks-1;
+            rxsecure::Array<uint64_t,256> mirror{};
+            std::copy_n(rx_matrix_block(&inst,last0)->v,128,mirror.begin());
+            std::copy_n(rx_matrix_block(&inst,last1)->v,128,mirror.begin()+128);
+            const volatile uint8_t* addresses=reinterpret_cast<const volatile uint8_t*>(inst.memory);
+
+            for(size_t at=0;at<matrix_bytes;at+=64){
+                (void)addresses[at];
+                if(!(at%(1024*1024))){cancel.check();cancel.rethrow();}
+            }
+            uint64_t diff=0;
+            const auto* left=rx_matrix_block(&inst,last0);
+            const auto* right=rx_matrix_block(&inst,last1);
+            for(unsigned i=0;i<128;++i)diff|=(mirror[i]^left->v[i])|(mirror[i+128]^right->v[i]);
+            if(diff)integrity::fail();
             if(inst.graph_profile){
                 for(uint32_t lane=0;lane<lanes;++lane){
                     cancel.check();cancel.rethrow();
@@ -314,6 +332,7 @@ void fill_parallel(argon2_instance_t& inst){
                 }
                 cancel.check();cancel.rethrow();
             }
+            if(operation)operation->check_dram_guards();
             progress.after_pass();
         }
         progress.finish();
@@ -339,6 +358,11 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
         (bound && (memory!=MEMORY_KIB||passes!=PASSES||lanes!=bound->lanes||ad_size)))
         throw std::invalid_argument("Parametros Argon2id invalidos");
     check_interruption();
+    require_hardened_cpu();
+    struct CoordinatorVectorScope {
+        int wide;
+        ~CoordinatorVectorScope(){rx_argon_vector_clear(wide);}
+    } clear_vectors{__builtin_cpu_supports("avx512f")!=0};
     rxsecure::require();
     if(rx_secure_protect(const_cast<uint8_t*>(key),key_size)||
        rx_secure_protect(const_cast<uint8_t*>(salt),salt_size)||
@@ -380,7 +404,10 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
         }
     }
     if(!inst.page_stride)throw std::runtime_error("Permutacao fisica da matriz indisponivel");
-    const auto check=[&](){check_interruption();Operation::check_current_dma();};
+    auto* const operation=Operation::current();
+    if(!operation)throw std::runtime_error("Reserva de integridade DRAM indisponivel");
+    const auto check=[&](){check_interruption();operation->check_dma();};
+    operation->check_dram_guards();
     const auto derive_once=[&](uint8_t* candidate){
         ctx.out=candidate;
         rxsecure::Array<uint8_t,72> seed;
@@ -403,7 +430,7 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
         check();
     };
     integrity::verify(static_cast<uint8_t*>(mem.data()),size_t(blocks)*sizeof(block),
-                      out,out_size,check,derive_once);
+                      out,out_size,check,derive_once,!operation->ecc_reported());
 }
 
 void hash(const char* domain,const void* input,size_t n,void* out,size_t len){

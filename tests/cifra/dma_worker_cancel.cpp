@@ -130,3 +130,6 @@ int main(){try{
 
 // Test-only host-policy substitution; no mask or seccomp bypass.
 extern "C" void __wrap__ZN7rxargon34require_indirect_branch_mitigationEv(){}
+
+// This fixture substitutes a synthetic Operation pointer by construction.
+extern "C" void __wrap__ZNK7rxargon9Operation17check_dram_guardsEv(const rxargon::Operation*){}
