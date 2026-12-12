@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include "secure_memory.hpp"
 #include "split_crypto.hpp"
@@ -115,10 +116,14 @@ Bytes work_block(const Envelope& envelope);
 Envelope seal(Envelope envelope, const SecretKey& key, const Bytes& plain,
               Target& secret_target, const IvAssignment& assignment,
               uint32_t sequence, const Access& access, bool portable = false);
+Envelope seal(Envelope,const SecretKey&,const Bytes&,Target&,const IvAssignment&,
+              uint32_t,const Access&,bool,const std::function<void()>&);
 // Requires both external credentials; always recomputes Argon2id and RandomX.
 // Target comparison and authentication precede all plaintext recovery.
 // On false, `plain` is untouched. Target is a derived credential, not an
 // independent factor: someone with K and access to the pepper can recompute it.
 bool unlock(const Envelope& envelope, const SecretKey& key, const Target& secret_target,
             Bytes& plain, const Access& access, bool portable = false);
+bool unlock(const Envelope&,const SecretKey&,const Target&,Bytes&,const Access&,bool,
+            const std::function<void()>&);
 }

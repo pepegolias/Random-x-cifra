@@ -447,7 +447,7 @@ if(RANDOMX_CIFRA_BUILD)
   if(BUILD_SHARED_LIBS)
     list(APPEND CIFRA_PRIVATE_SYSCALL_SOURCES src/direct_syscalls.c src/direct_syscall_raw.c)
   endif()
-  add_library(randomx-cifra-lib STATIC cifra/padded_archive.cpp cifra/swap_guard.cpp cifra/salt_health.cpp cifra/pq_transport.cpp cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/cpu_entropy.cpp cifra/signed_seed.cpp
+  add_library(randomx-cifra-lib STATIC cifra/roughtime.cpp cifra/time_guard.cpp cifra/padded_archive.cpp cifra/swap_guard.cpp cifra/salt_health.cpp cifra/pq_transport.cpp cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/cpu_entropy.cpp cifra/signed_seed.cpp
     cifra/salt.cpp cifra/salt_clock.cpp cifra/aead.cpp cifra/session_ratchet.cpp cifra/opaque_volume.cpp cifra/cost_verifier.cpp
   cifra/cifra.cpp cifra/primitives.cpp cifra/security.cpp cifra/crypto_runtime.cpp
   ${CIFRA_PRIVATE_SYSCALL_SOURCES})
@@ -475,7 +475,7 @@ if(RANDOMX_CIFRA_BUILD)
     target_include_directories(randomx-cifra PRIVATE ${CURL_INCLUDE_DIRS})
     target_link_options(randomx-cifra PRIVATE
       "LINKER:--defsym=__rxc_text_start=ADDR(.text)" "LINKER:--defsym=__rxc_text_end=ADDR(.text)+SIZEOF(.text)" "LINKER:-z,now,-z,relro,-z,shstk")
-    target_link_libraries(randomx-cifra PRIVATE randomx-cifra-lib ${CIFRA_CURL_LIBRARIES} OpenSSL::Crypto)
+    target_link_libraries(randomx-cifra PRIVATE randomx-cifra-lib ${CIFRA_CURL_LIBRARIES} OpenSSL::SSL OpenSSL::Crypto)
     if(BUILD_SHARED_LIBS)
       target_sources(randomx-cifra PRIVATE src/blake2/blake2b.c)
     endif()

@@ -1,8 +1,12 @@
 #include "remote_random.hpp"
 #include "curl_api.hpp"
 #include "crypto_runtime.hpp"
+#include "roughtime.hpp"
 #include <curl/curl.h>
 #include <openssl/crypto.h>
+#include <openssl/ssl.h>
+#include <openssl/x509_vfy.h>
+#include <ctime>
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
@@ -69,6 +73,39 @@ size_t receive(char* bytes,size_t size,size_t count,void* user) noexcept {
         return response.poll()?n:0;
     } catch(...){response.error=std::current_exception();response.rejected=true;return 0;}
 }
+// OpenSSL still performs the normal chain and hostname verification. Only
+// its reference time is replaced, and every cert must cover the whole interval.
+int cert_time(X509_STORE_CTX* verify,void* data) noexcept {
+    try {
+        const auto& sample=*static_cast<const roughtime::Sample*>(data);
+        const auto now=roughtime::advance(sample,roughtime::raw_tick());
+        if(now.upper>uint64_t(std::numeric_limits<time_t>::max()))
+            throw std::runtime_error("Tempo assinado fora da faixa");
+        time_t lo=static_cast<time_t>(now.lower),hi=static_cast<time_t>(now.upper);
+        auto* param=X509_STORE_CTX_get0_param(verify);
+        if(!param)throw std::runtime_error("Parametros X.509 indisponiveis");
+        X509_VERIFY_PARAM_set_time(param,lo);
+        const int result=X509_verify_cert(verify);
+        if(result!=1)return result;
+        auto* chain=X509_STORE_CTX_get0_chain(verify);
+        if(!chain||sk_X509_num(chain)<=0)throw std::runtime_error("Cadeia TLS indisponivel");
+        for(int i=0;i<sk_X509_num(chain);++i){
+            auto* cert=sk_X509_value(chain,i);
+            if(X509_cmp_time(X509_get0_notBefore(cert),&lo)!=-1||
+               X509_cmp_time(X509_get0_notAfter(cert),&hi)!=1)
+                throw std::runtime_error("Certificado fora do intervalo de tempo assinado");
+        }
+        return 1;
+    }catch(...){
+        X509_STORE_CTX_set_error(verify,X509_V_ERR_APPLICATION_VERIFICATION);
+        return 0;
+    }
+}
+CURLcode set_time_verification(CURL*,void* ctx,void* data) noexcept {
+    if(!ctx||!data)return CURLE_SSL_CERTPROBLEM;
+    SSL_CTX_set_cert_verify_callback(static_cast<SSL_CTX*>(ctx),cert_time,data);
+    return CURLE_OK;
+}
 int progress(void* user,curl_off_t,curl_off_t,curl_off_t,curl_off_t) noexcept {
     auto& response=*static_cast<Response*>(user);
     return response.poll()?0:1;
@@ -86,6 +123,12 @@ rxsecure::Bytes request(size_t count,const volatile std::sig_atomic_t* stopped,c
     if(std::getenv("SSLKEYLOGFILE")!=nullptr)
         throw std::runtime_error("HTTPS recusado: remova SSLKEYLOGFILE do ambiente");
     Runtime runtime;Response response(stopped,check);
+    auto trusted=roughtime::fetch([&]{
+        if(!response.poll()){
+            if(response.error)std::rethrow_exception(response.error);
+            throw std::runtime_error("HTTPS interrompido");
+        }
+    });
     {
     // Response must outlive easy_cleanup: libcurl may call transfer callbacks
     // while shutting down a handle. Capture and rethrow those failures too.
@@ -95,7 +138,11 @@ rxsecure::Bytes request(size_t count,const volatile std::sig_atomic_t* stopped,c
     handle.set(CURLOPT_PROTOCOLS_STR,"https");handle.set(CURLOPT_REDIR_PROTOCOLS_STR,"https");
     handle.set(CURLOPT_FOLLOWLOCATION,0L);handle.set(CURLOPT_MAXREDIRS,0L);
     handle.set(CURLOPT_SSL_VERIFYPEER,1L);handle.set(CURLOPT_SSL_VERIFYHOST,2L);
-    handle.set(CURLOPT_PROXY_SSL_VERIFYPEER,1L);handle.set(CURLOPT_PROXY_SSL_VERIFYHOST,2L);
+    // Proxies would introduce a separate TLS verification context.
+    handle.set(CURLOPT_PROXY,"");
+    handle.set(CURLOPT_SSL_SESSIONID_CACHE,0L);
+    handle.set(CURLOPT_SSL_CTX_FUNCTION,set_time_verification);
+    handle.set(CURLOPT_SSL_CTX_DATA,&trusted);
     handle.set(CURLOPT_SSLVERSION,long(CURL_SSLVERSION_TLSv1_2));
     handle.set(CURLOPT_HTTP_VERSION,long(CURL_HTTP_VERSION_1_1));
     handle.set(CURLOPT_VERBOSE,0L);

@@ -78,3 +78,6 @@ Veja [triagem da plataforma antes das credenciais](README-PLATAFORMA-25.md).
 Veja [Shadow Stack e pilha de sinais](README-CET-26.md).
 Veja [política sem swap e cifragem nas pausas](README-SWAP-27.md).
 Veja [pacotes de tamanho aproximado](README-PADDING-28.md).
+
+Para migrar o diário TPM e configurar tempo assinado para HTTPS, veja
+[Proposta #31: barreira temporal](README-TEMPO-31.md).

@@ -359,6 +359,9 @@ static Hash authentication(const Envelope& e,const rxsecure::Split& mac_key,cons
 }
 
 Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_target,const IvAssignment& assignment,uint32_t sequence,const Access& access,bool portable){
+    return seal(std::move(e),key,plain,secret_target,assignment,sequence,access,portable,{});
+}
+Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_target,const IvAssignment& assignment,uint32_t sequence,const Access& access,bool portable,const timeguard::Check& check){
     if(access.policy().lanes!=rxargon::topology_lanes())throw std::runtime_error("Politica nao corresponde aos nucleos fisicos disponiveis; assine novo perfil");
     if(plain.size()>MAX_PLAIN)throw std::runtime_error("Limite por arquivo: 64 MiB");
     e.version=GRAPH_FORMAT_VERSION;
@@ -367,7 +370,7 @@ Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_
     e.day=assignment.day;e.group=assignment.group;e.user=assignment.user;e.sequence=sequence;
     e.iv=message_iv(assignment,sequence);
     validate_envelope(e);
-    e.salt=hybrid_salt(e.salt,e.day,e.group,e.user,e.sequence);
+    e.salt=hybrid_salt(e.salt,e.day,e.group,e.user,e.sequence,false,check,&access.pepper());
     e.salt_box=wrap_salt(e.salt,access.pepper());
     prepare_gate(e,access);
     const Bytes aad=e.base();
@@ -387,10 +390,18 @@ Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_
     secret_target=target.value;return e;
 }
 bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,Bytes& plain,const Access& access,bool portable){
+    return unlock(e,key,secret_target,plain,access,portable,{});
+}
+bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,Bytes& plain,const Access& access,bool portable,const timeguard::Check& check){
     validate_envelope(e);
     if(e.plain_size>MAX_PLAIN || e.ciphertext.size()!=e.plain_size)
         throw std::invalid_argument("Falha de autenticacao");
     verify_gate(e,access);
+    rxplatform::DmaWatch delay_watch;
+    timeguard::admit("archive-unlock",[&]{
+        delay_watch.check();
+        if(check)check();
+    },&access.pepper());
     Salt recovered_salt=unwrap_salt(e.salt_box,access.pepper());
     const Bytes aad=e.base();
     rxargon::BoundContext bound(access.pepper(),aad.data(),aad.size(),e.policy.lanes,e.policy.cache_lanes,e.version==GRAPH_FORMAT_VERSION);

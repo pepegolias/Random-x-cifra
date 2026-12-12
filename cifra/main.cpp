@@ -23,6 +23,7 @@
 #include "opaque_volume.hpp"
 #include "cost_verifier.hpp"
 #include "hardware_counter.hpp"
+#include "time_guard.hpp"
 #include "instance_entropy.hpp"
 #include <memory>
 #include <functional>
@@ -180,7 +181,7 @@ void help(){std::cout<<R"(RandomX-Cifra review38-policy-fork-20261126 (base 15.1
 
   keygen --in minha-chave.txt --out chave.bin
   saltgen --out salt.bin
-  salt-enroll-counter
+  salt-enroll-counter [--previous /caminho/estado-anterior]
   ivgen --out iv-central-dia.bin
   iv-derive --central-iv iv-central-dia.bin --day YYYY-MM-DD
             --group ID --user ID --out usuario.iv
@@ -412,7 +413,9 @@ static int run_main(int argc,char** argv){
             output_check();write_volatile(volatile_destination,iv.data(),iv.size(),output_check);std::cout<<"IV central de 1024 bytes criado; selecione-o ao derivar os IVs do dia.\n";return 0;
         }
         if(command=="salt-enroll-counter"){
-            args.allow({},false);cifra::tpm::enroll_counter_state();
+            args.allow({"--previous"},false);
+            cifra::Access access;
+            cifra::tpm::enroll_protected_counter(access.pepper(),args.has("--previous")?args.get("--previous").c_str():nullptr);
             std::cout<<"Estado do contador cadastrado.\n";return 0;
         }
         if(command=="saltgen"){
@@ -422,7 +425,8 @@ static int run_main(int argc,char** argv){
             output_check();
             cifra::Salt salt{};cifra::remote::fill(salt.data(),salt.size(),nullptr,output_check);
             if(stopped)return 130;
-            output_check();salt=cifra::hybrid_salt(salt,0,0,0,0,true);
+            output_check();cifra::Access access;
+            salt=cifra::hybrid_salt(salt,0,0,0,0,true,output_check,&access.pepper());
             output_check();write_volatile(volatile_destination,salt.data(),salt.size(),output_check);std::cout<<"Seed de salt de 1280 bytes: API + CSPRNG local + BLAKE2b; use um salt novo por arquivo.\n";return 0;
         }
         if(command=="iv-derive"){
@@ -482,6 +486,7 @@ static int run_main(int argc,char** argv){
             const auto record=read_file(args.get("--in"),cifra::costs::MAX_RECORD,check);
             const auto profile=cifra::costs::inspect(record,access.pepper());
             SecretBytes credential;credential.value=read_file(args.get("--key"),1280,check);
+            cifra::timeguard::admit("credential-check",check,&access.pepper());
             const auto start=std::chrono::steady_clock::now();
             const bool migrate=args.has("--upgrade-out");
             if(!cifra::costs::verify(record,credential.value,migrate?profile.epoch:epoch,access.pepper(),check)){
@@ -592,7 +597,7 @@ static int run_main(int argc,char** argv){
             if(generation!=0&&generation!=1)throw std::runtime_error("Geracao da VM nao verificada");
             uint32_t sequence=cifra::reserve_sequence(state_path,assignment,output_check);
             std::cerr<<"IV reservado. Cifrando arquivo...\n";
-            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,true);
+            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,true,output_check);
             if(stopped)return 130;
             output_check();
             auto encoded=e.serialize();
@@ -626,7 +631,7 @@ static int run_main(int argc,char** argv){
             }
             if(stopped)return 130;
             cifra::Access access;SecretBytes plain;
-            if(!cifra::unlock(e,s.key,s.target,plain.value,access,true)){
+            if(!cifra::unlock(e,s.key,s.target,plain.value,access,true,output_check)){
                 std::cerr<<"Falha de autenticacao\n";return stopped?130:2;
             }
             if(stopped)return 130;
