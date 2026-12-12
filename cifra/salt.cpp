@@ -1,4 +1,5 @@
 #include "direct_syscalls.h"
+#include "cpu_entropy.hpp"
 #include "salt.hpp"
 #include "salt_clock.hpp"
 #include "instance_entropy.hpp"
@@ -71,17 +72,37 @@ Salt hybrid_salt(const Salt& input,uint32_t day,uint32_t group,uint32_t user,
             throw std::runtime_error("Salt: CSPRNG local indisponivel ou nao inicializado");
         done+=size_t(n);
     }
-    check_generation(); // Reject a restore during RNG collection before TPM use.
+    rxsecure::Array<uint8_t,32> cpu_seed{};
+    uint64_t tsc[2]={};
+    if(!rx_salt_cpu_sample(cpu_seed.data(),tsc)||tsc[1]<=tsc[0])
+        throw std::runtime_error("Salt: entropia de CPU ou progresso TSC nao verificado");
+    check_generation(); // Reject a restore during entropy collection before TPM use.
     signed_seed::Seed extra{};
-    const bool have_signed_seed=kind==1 && rx_salt_signed_seed(generation,extra);
-    if(have_signed_seed) check_generation(); // A restore during I/O invalidates the response.
-    const char* domain=salt_file?"RXC/SALT/file/v2":"RXC/SALT/storage/v2";
+    const bool have_signed_seed=kind==1;
+    if(have_signed_seed){
+        const char label[]="RXC/SALT/VM-CHALLENGE/v1";
+        rxsecure::Bytes proof(label,label+sizeof(label));
+        proof.insert(proof.end(),generation.begin(),generation.end());
+        proof.insert(proof.end(),os.begin(),os.end());
+        proof.insert(proof.end(),cpu_seed.begin(),cpu_seed.end());
+        for(uint64_t v:tsc)for(unsigned i=0;i<8;++i)proof.push_back(uint8_t(v>>(8*i)));
+        signed_seed::Challenge challenge{};
+        if(blake2b(challenge.data(),challenge.size(),proof.data(),proof.size(),nullptr,0)||
+           !rx_salt_signed_seed(generation,challenge,extra))
+            throw std::runtime_error("Salt: fonte assinada obrigatoria para VM");
+        check_generation();
+    }
+    const char* domain=salt_file?"RXC/SALT/file/v3":"RXC/SALT/storage/v3";
     // The VM identifier is diversification, not secret or credited entropy.
     rxsecure::Bytes material(domain,domain+std::strlen(domain)+1);
     material.push_back(uint8_t(kind));
     material.insert(material.end(),generation.begin(),generation.end());
     material.insert(material.end(),input.begin(),input.end());
     material.insert(material.end(),os.begin(),os.end());
+    const char cpu_domain[]="RXC/SALT/CPU-SAMPLE/v1";
+    material.insert(material.end(),cpu_domain,cpu_domain+sizeof(cpu_domain));
+    material.insert(material.end(),cpu_seed.begin(),cpu_seed.end());
+    for(uint64_t v:tsc)for(unsigned i=0;i<8;++i)material.push_back(uint8_t(v>>(8*i)));
     if(have_signed_seed) {
         const char seed_domain[]="RXC/SALT/HOST-ED25519/v1";
         material.insert(material.end(),seed_domain,seed_domain+sizeof(seed_domain));

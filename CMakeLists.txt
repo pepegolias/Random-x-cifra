@@ -431,8 +431,8 @@ if(RANDOMX_CIFRA_BUILD)
   if(BUILD_SHARED_LIBS)
     list(APPEND CIFRA_PRIVATE_SYSCALL_SOURCES src/direct_syscalls.c src/direct_syscall_raw.c)
   endif()
-  add_library(randomx-cifra-lib STATIC cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/signed_seed.cpp
-    cifra/salt.cpp cifra/salt_clock.cpp cifra/aead.cpp
+  add_library(randomx-cifra-lib STATIC cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/cpu_entropy.cpp cifra/signed_seed.cpp
+    cifra/salt.cpp cifra/salt_clock.cpp cifra/aead.cpp cifra/session_ratchet.cpp cifra/opaque_volume.cpp cifra/cost_verifier.cpp
   cifra/cifra.cpp cifra/primitives.cpp cifra/security.cpp cifra/crypto_runtime.cpp
   ${CIFRA_PRIVATE_SYSCALL_SOURCES})
   set_target_properties(randomx-cifra-lib PROPERTIES OUTPUT_NAME randomx-cifra CXX_STANDARD 11)
@@ -454,7 +454,7 @@ if(RANDOMX_CIFRA_BUILD)
     add_executable(cifra-salt-clock-tests EXCLUDE_FROM_ALL tests/cifra/salt_clock.cpp)
     target_link_libraries(cifra-salt-clock-tests PRIVATE randomx-cifra-lib
       -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_salt_generation_id
-      -Wl,--wrap=rx_salt_signed_seed -Wl,--wrap=rx_direct_mlock
+      -Wl,--wrap=rx_salt_signed_seed -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_direct_mlock
       -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv)
     set_property(TARGET cifra-salt-clock-tests PROPERTY CXX_STANDARD 11)
   endif()

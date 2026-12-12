@@ -40,7 +40,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "argon2_core.h"
 #include "secure_memory.h"
 #ifdef RX_MASKED_ARGON2
-#include "argon2id_masked.h"
+#include "argon2id_masked_avx2.h"
 #else
 typedef struct rx_mask_rng rx_mask_rng;
 #endif
@@ -84,12 +84,12 @@ static void masked_block(__m256i* state,__m256i* feed,block* out,uint32_t* jitte
     rx_secure_wipe(feed,sizeof(out->v));
     for(unsigned row=0;row<8;++row){
         for(unsigned i=0;i<16;++i)indices[i]=row*16+i;
-        rx_mask_round(shares,indices,rng);
+        rx_mask_round_avx2(shares,indices,rng);
     }
     public_jitter(jitter);
     for(unsigned col=0;col<8;++col){
         for(unsigned i=0;i<16;++i)indices[i]=(i/2)*16+2*col+(i&1);
-        rx_mask_round(shares,indices,rng);
+        rx_mask_round_avx2(shares,indices,rng);
     }
     for(unsigned i=0;i<ARGON2_QWORDS_IN_BLOCK;++i)
         out->v[i]=rx_mask_join(rx_mask_xor(shares[i],feed_shares[i]));

@@ -47,3 +47,11 @@ Veja [saídas sensíveis em ramfs](README-ARMAZENAMENTO-40.md).
 - [Proposta #08: diversificação temporal e perfil de energia](README-CANAIS-LATERAIS-08.md).
 
 - [Proposta #09: isolamento de núcleos e política de especulação](README-ISOLAMENTO-CPU-09.md).
+
+- [Proposta #10: ratchet de sessão em memória](README-RATCHET-10.md).
+
+- [Proposta #11: volume opaco](README-VOLUME-OPACO-11.md).
+
+- [Proposta #12: evolução de verificadores](README-CUSTO-12.md).
+
+- [Proposta #13: salt e testemunho de snapshot](README-SNAPSHOT-13.md).
