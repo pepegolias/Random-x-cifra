@@ -1,0 +1,14 @@
+[Unit]
+Description=RandomX-Cifra tunnel to the independent SNP verifier
+
+[Socket]
+ListenStream=/run/randomx-cifra/snp-verifier.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=rxc-cifra
+DirectoryMode=0755
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

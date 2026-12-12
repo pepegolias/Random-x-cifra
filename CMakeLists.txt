@@ -471,6 +471,12 @@ if(RANDOMX_CIFRA_BUILD)
     endif()
     add_executable(randomx-cifra cifra/main.cpp cifra/cet_runtime.cpp cifra/snp_attestation.cpp cifra/platform_qualification.cpp cifra/memory_encryption.cpp cifra/power_guard.cpp cifra/remote_random.cpp cifra/remote_https.cpp ${CIFRA_CURL_SOURCE}
       cifra/execution_integrity.cpp cifra/execution_integrity_stamp.S)
+    add_executable(rxc-snp-verifier EXCLUDE_FROM_ALL tools/rxc_snp_verifier.cpp cifra/snp_attestation.cpp)
+    set_property(TARGET rxc-snp-verifier PROPERTY CXX_STANDARD 11)
+    target_link_libraries(rxc-snp-verifier PRIVATE randomx-cifra-lib OpenSSL::Crypto)
+    if(BUILD_SHARED_LIBS)
+      target_sources(rxc-snp-verifier PRIVATE src/blake2/blake2b.c)
+    endif()
     set_property(TARGET randomx-cifra PROPERTY CXX_STANDARD 11)
     target_include_directories(randomx-cifra PRIVATE ${CURL_INCLUDE_DIRS})
     target_link_options(randomx-cifra PRIVATE

@@ -18,7 +18,11 @@ antes de retomar o cálculo; erro ou cancelamento nessa janela
 zera a região. O cálculo ativo ainda precisa ver a matriz em
 claro, dentro da reserva DMA não paginável. Esta implementação
 não é cifragem transparente a cada acesso nem mantém a chave
-somente em registrador.
+somente em registrador. No CLI, já se exige TME/SME ativo no host
+físico ou atestação de convidado compatível antes de ler segredos.
+Essa proteção atua no limite da RAM durante o cálculo, não mantém
+operandos cifrados dentro da CPU nem comprova cobertura do lease.
+O ChaCha20-Poly1305 nas pausas é uma camada adicional.
 
 A política é por operação do CLI. Uma aplicação que embuta o
 engine precisa estabelecer seu próprio isolamento e registrar

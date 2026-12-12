@@ -54,9 +54,14 @@ sobrepor. O relógio civil local não participa da checagem de validade
 do certificado no cliente HTTPS da API de entropia. O relógio monotônico
 bruto apenas delimita transporte e amplia a incerteza da amostra.
 TLS mantém a validação de cadeia e nome; não há fallback para RTC,
-proxy ou resposta Roughtime não assinada. Operações puramente locais
-não iniciam consultas UDP. Esta mudança não substitui a checagem de
-validade X.509 da atestação SEV-SNP, que permanece separada.
+proxy ou resposta Roughtime não assinada. Operações em host nativo que não usam a rede nem validam credenciais
+com validade civil não iniciam consultas UDP. O SEV-SNP, mesmo quando
+a operação em si é local, usa o intervalo assinado dos três servidores
+para a política e a VCEK. Ausência de acordo ou validade insuficiente
+recusa a operação, sem fallback para o RTC. Use `--roughtime-check`
+para diagnóstico. Contadores TPM, épocas assinadas e esperas monotônicas
+continuam independentes do UTC. As amostras locais do salt legado são
+apenas diversificação, não fonte de validade civil.
 
 Testes: `make -f Makefile.cifra time-guard-test hardware-counter-test salt-clock-test`.
 A suíte cobre a prova, os vetores de tempo e o diário com TPM

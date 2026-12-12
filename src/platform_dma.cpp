@@ -119,6 +119,17 @@ bool same_attribute(SysfsView& view, const std::string& path, const std::string&
     return view.read(path, current) == IoStatus::ok && current == expected;
 }
 
+FirmwareStatus read_firmware(SysfsView& view, const std::string& group_root) {
+    std::string value;
+    const IoStatus status = view.read(group_root + "/rxcifra_firmware", value);
+    if (status == IoStatus::missing) return FirmwareStatus::missing;
+    if (status != IoStatus::ok) return FirmwareStatus::unavailable;
+    if (value == "inactive") return FirmwareStatus::inactive;
+    if (value == "clear") return FirmwareStatus::clear;
+    if (value == "conflict") return FirmwareStatus::conflict;
+    return FirmwareStatus::unavailable;
+}
+
 bool thunderbolt_bus_absent(SysfsView& view) {
     std::vector<std::string> buses;
     return view.list("/sys/bus", buses) == IoStatus::ok &&
@@ -151,6 +162,7 @@ DmaSnapshot inspect_dma(SysfsView& view) {
                 group.device_names = devices;
             }
             group.type_status = view.read(root + "/type", group.type);
+            if (group.devices) group.firmware = read_firmware(view, root);
             snapshot.groups.push_back(group);
         }
     }
@@ -181,8 +193,14 @@ DmaSnapshot inspect_dma(SysfsView& view) {
         const std::string root = std::string(iommu_root) + "/" + group.name;
         if (!same_entries(view, root + "/devices", group.device_names))
             group.devices_status = IoStatus::error;
-        if (group.devices && !same_attribute(view, root + "/type", group.type))
-            group.type_status = IoStatus::error;
+        if (group.devices) {
+            if (!same_attribute(view, root + "/type", group.type))
+                group.type_status = IoStatus::error;
+            const FirmwareStatus current = read_firmware(view, root);
+            if (current != group.firmware)
+                group.firmware = current == FirmwareStatus::conflict
+                    ? FirmwareStatus::conflict : FirmwareStatus::unavailable;
+        }
     }
     if (!same_entries(view, iommu_root, groups)) snapshot.iommu_status = IoStatus::error;
     for (auto& domain : snapshot.domains) {
@@ -203,6 +221,7 @@ DmaSnapshot inspect_linux_dma() { LinuxSysfs view; return inspect_dma(view); }
 int evaluate_dma(const DmaSnapshot& snapshot) {
     if (snapshot.iommu_status != IoStatus::ok) return iommu_unreadable;
     std::size_t populated = 0;
+    FirmwareStatus platform_firmware = FirmwareStatus::unavailable;
     std::set<std::string> groups;
     std::set<std::string> covered;
     for (const auto& group : snapshot.groups) {
@@ -217,6 +236,12 @@ int evaluate_dma(const DmaSnapshot& snapshot) {
         // Old kernels without the type attribute cannot satisfy this policy.
         if (group.type_status != IoStatus::ok) return iommu_type_unverified;
         if (group.type != "DMA" && group.type != "DMA-FQ" && group.type != "blocked") return iommu_passthrough;
+        if (group.firmware == FirmwareStatus::conflict) return firmware_conflict;
+        if (group.firmware != FirmwareStatus::clear && group.firmware != FirmwareStatus::inactive &&
+            group.firmware != FirmwareStatus::missing) return firmware_unverified;
+        // The attribute ABI and boot reservation are shared by all groups.
+        if (populated > 1 && platform_firmware != group.firmware) return firmware_unverified;
+        platform_firmware = group.firmware;
     }
     if (!populated) return iommu_empty;
     if (snapshot.pci_status != IoStatus::ok) return pci_unreadable;
@@ -260,6 +285,8 @@ extern "C" const char* rx_dma_error_message(int status) {
         case pci_unreadable: return "Preflight DMA: inventario PCI inacessivel ou alterado durante observacao";
         case pci_invalid: return "Preflight DMA: inventarios PCI/IOMMU inconsistentes";
         case pci_uncovered: return "Preflight DMA: dispositivo PCI sem grupo IOMMU verificado";
+        case firmware_conflict: return "Preflight DMA: regiao direta de firmware em conflito com a reserva";
+        case firmware_unverified: return "Preflight DMA: diagnostico de firmware invalido, inacessivel ou instavel";
         default: return "Preflight DMA: falha ao observar plataforma";
     }
 }

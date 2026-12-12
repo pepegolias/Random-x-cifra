@@ -7,10 +7,19 @@ import re
 import struct
 import subprocess
 import tempfile
-import time
 
 def run(*args):
-    return subprocess.check_output(list(map(str,args)),stderr=subprocess.PIPE)
+    return subprocess.check_output(list(map(str,args)),stderr=subprocess.PIPE,timeout=30)
+
+def verified_now(time_cli):
+    # This verifier is the trusted installed CLI, not the ELF being enrolled.
+    raw=run(time_cli,"--roughtime-check")
+    match=re.fullmatch(rb"RXC-ROUGHTIME-1 ([1-9][0-9]{0,11}) ([1-9][0-9]{0,11})\n",raw)
+    if not match:raise ValueError("invalid signed-time verifier response")
+    earliest,latest=map(int,match.groups())
+    if not earliest<latest<=253402300799 or latest-earliest>128:
+        raise ValueError("signed-time verifier returned an invalid uncertainty interval")
+    return earliest,latest
 
 def fixed(value, n):
     if not re.fullmatch(r"[a-fA-F0-9]{"+str(2*n)+r"}",value):
@@ -25,13 +34,19 @@ def main():
         p.add_argument("--"+flag,required=True)
     p.add_argument("--minimum-svn",required=True,type=int)
     p.add_argument("--valid-days",type=int,default=14)
+    p.add_argument("--time-cli",type=Path,default=Path("/usr/local/bin/randomx-cifra"),
+                   help="absolute path of the trusted installed Roughtime-capable CLI")
     p.add_argument("--required-platform-mask",type=lambda x:int(x,0),default=0x20)
     a=p.parse_args()
     if a.required_platform_mask & ~0x70:raise ValueError("supported platform mask bits: 4, 5, 6")
     if not 1<=a.valid_days<=90 or not 0<=a.minimum_svn<2**32:raise ValueError("invalid validity period or SVN")
     if hashlib.sha256(a.ark.read_bytes()).digest()!=fixed(a.ark_sha256,32):
         raise ValueError("AMD ARK pin does not match")
-    run("openssl","verify","-no-CAfile","-no-CApath","-no-CAstore","-trusted",a.ark,"-untrusted",a.ask,a.vcek)
+    if not a.time_cli.is_absolute():raise ValueError("--time-cli must be an absolute path")
+    earliest,latest=verified_now(a.time_cli)
+    for point in (earliest,latest):
+        run("openssl","verify","-no-CAfile","-no-CApath","-no-CAstore","-attime",point,
+            "-trusted",a.ark,"-untrusted",a.ask,a.vcek)
     subject=run("openssl","x509","-in",a.vcek,"-noout","-subject","-nameopt","RFC2253").decode().strip()
     if not re.search(r"(?:^subject=|,)CN=SEV-VCEK(?:,|$)",subject):
         raise ValueError("AMD VCEK leaf required")
@@ -39,7 +54,13 @@ def main():
     public=run("openssl","pkey","-in",a.authority_key,"-pubout","-outform","DER")
     prefix=bytes.fromhex("302a300506032b6570032100")
     if len(public)!=44 or not public.startswith(prefix):raise ValueError("Ed25519 authority required")
-    policy=(b"RXCSNP01"+struct.pack("<QII",int(time.time())+a.valid_days*86400,a.minimum_svn,a.required_platform_mask)
+    _,latest_now=verified_now(a.time_cli)
+    if latest_now<earliest:raise ValueError("signed UTC regressed during provisioning")
+    run("openssl","verify","-no-CAfile","-no-CApath","-no-CAstore","-attime",latest_now,
+        "-trusted",a.ark,"-untrusted",a.ask,a.vcek)
+    expiry=earliest+a.valid_days*86400
+    if expiry<=latest_now:raise ValueError("policy expiry does not cover signed UTC")
+    policy=(b"RXCSNP01"+struct.pack("<QII",expiry,a.minimum_svn,a.required_platform_mask)
             +fixed(a.measurement,48)+hashlib.sha256(cert).digest()
             +hashlib.sha256(a.binary.read_bytes()).digest()+fixed(a.reported_tcb,8))
     with tempfile.TemporaryDirectory() as tmp:
@@ -54,5 +75,5 @@ def main():
 if __name__=="__main__":
     try:
         main()
-    except (ValueError,OSError,subprocess.CalledProcessError) as err:
+    except (ValueError,OSError,subprocess.SubprocessError) as err:
         raise SystemExit(f"SNP policy not created: {err}")
