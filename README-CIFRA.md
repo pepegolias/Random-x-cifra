@@ -25,7 +25,7 @@ fornecer o TPM compativel e manter o controle administrativo da hierarquia.
 
 256 verificacoes direcionadas passaram, com fixtures TPM identificadas.
 Validacao fisica TPM, roundtrip integral e entre hosts permanecem pendentes.
-Formato RXCIFR15, memoria 1 GiB principal/256 MiB cache, quatro passes e demais
+Formato RXCIFR16 para novos arquivos (leitura RXCIFR15 preservada), memoria 1 GiB principal/256 MiB cache, quatro passes e demais
 protecoes preservados. Pacotes anteriores preservados; sem migracao automatica.
 
 Compile em source: make -f Makefile.cifra. Testes TPM de protocolo:
@@ -55,3 +55,10 @@ Veja [saídas sensíveis em ramfs](README-ARMAZENAMENTO-40.md).
 - [Proposta #12: evolução de verificadores](README-CUSTO-12.md).
 
 - [Proposta #13: salt e testemunho de snapshot](README-SNAPSHOT-13.md).
+
+Veja [RXCIFR16 e transporte ML-KEM](README-PQ-14.md).
+
+Veja [integridade do executável Linux](README-INTEGRIDADE-15.md).
+
+Veja [mitigações de especulação no Argon2id](README-ESPECULACAO-16.md).
+Veja [proteção contra suspensão no CLI](README-ENERGIA-17.md).

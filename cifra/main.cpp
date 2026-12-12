@@ -1,3 +1,6 @@
+#include "pq_transport.hpp"
+#include "power_guard.hpp"
+#include "execution_integrity.hpp"
 #include "cifra.hpp"
 #include "argon2id_hash.hpp"
 #include "cpu_hardening.hpp"
@@ -240,6 +243,10 @@ Arquivos: ate 64 MiB. Saidas novas, sem sobrescrita. Nao ha busca publica.
 O IV efetivo e o contexto publico ficam no .rxc; a raiz diaria nao e gravada nele.
 Pool: um bucket de 1 GiB, orcamento de 2 GiB, teto de 70%, fila de ate 60s.
 Uma operacao pesada por UID. Requer cgroup v2 visivel. Nao garante ausencia de OOM.
+pq-keygen --seed-out <ramfs> --public-out <arquivo>
+pq-key-wrap --in <chave 1280 bytes> --recovery <32 bytes aleatorios> --public <chave publica> --out <pacote>
+pq-key-unwrap --in <pacote> --recovery <32 bytes aleatorios> --seed <seed privada> --out <ramfs>
+
 RXCIFR01/02/03/04/05/06/07/08/09/10 requerem a versao correspondente para recuperacao.
 Diarios RXIVLG11: pare todos os gravadores e use iv-journal-migrate --in LEGADO --out NOVO.
 Em seguida use so o NOVO em --iv-state e nunca reinicie o diario com a mesma ficha.
@@ -247,14 +254,15 @@ Exit codes: 0=sucesso, 1=erro, 2=autenticacao invalida, 74=falha fatal de protec
 )";}
 }
 static int run_main(int argc,char** argv){
-    if(std::signal(SIGINT,interrupt)==SIG_ERR||std::signal(SIGTERM,interrupt)==SIG_ERR){
+    if(std::signal(SIGINT,interrupt)==SIG_ERR||std::signal(SIGTERM,interrupt)==SIG_ERR||
+       std::signal(SIGPWR,interrupt)==SIG_ERR){
         std::cerr<<"Erro: nao foi possivel instalar cancelamento cooperativo\n";return 1;
     }
     rxargon::InterruptionScope cancel_argon2(stopped);
     try{
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
-        if(command=="--version"){std::cout<<"RandomX-Cifra review38-r3-candidate (Intel PMR platform qualification pending) / cifra v0.17 / RXCIFR15 / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
+        if(command=="--version"){std::cout<<"RandomX-Cifra review38-r3-candidate (Intel PMR platform qualification pending) / cifra v0.17 / RXCIFR16 (le RXCIFR15) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
         if(command=="--security-check"){
             std::ifstream smt("/sys/devices/system/cpu/smt/active");
             int enabled=-1;
@@ -272,6 +280,45 @@ static int run_main(int argc,char** argv){
             return 0;
         }
         Args args(argc,argv);
+        if(command=="pq-keygen"){
+            args.allow({"--seed-out","--public-out"},false);
+            const auto& secret=args.get("--seed-out");const auto& pub=args.get("--public-out");
+            if(secret==pub)throw std::invalid_argument("Use saidas separadas");
+            VolatileDestination destination(secret);ensure_new(pub);
+            rxplatform::DmaWatch watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
+            check();SecretBytes seed;seed.value.resize(cifra::pq::SEED);
+            random_bytes(seed.value.data(),seed.value.size());
+            auto key=cifra::pq::public_key(seed.value);
+            VolatilePendingFile s(destination,seed.value.data(),seed.value.size(),check);
+            PendingFile p(pub,key.data(),key.size(),check);
+            s.publish();p.publish();check();s.retain();p.retain();return 0;
+        }
+        if(command=="pq-key-wrap"||command=="pq-key-unwrap"){
+            const bool wrap=command=="pq-key-wrap";
+            if(wrap)args.allow({"--in","--recovery","--public","--out"},false);
+            else args.allow({"--in","--recovery","--seed","--out"},false);
+            const auto& out=args.get("--out");
+            std::unique_ptr<VolatileDestination> output;
+            if(wrap)ensure_new(out);else output.reset(new VolatileDestination(out));
+            rxplatform::DmaWatch watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
+            SecretBytes recovery,in,seed,key;
+            recovery.value=read_file(args.get("--recovery"),cifra::pq::RECOVERY,check);
+            in.value=read_file(args.get("--in"),wrap?cifra::pq::MASTER:cifra::pq::WIRE,check);
+            if(wrap){
+                const auto public_key=read_file(args.get("--public"),cifra::pq::PUBLIC,check);
+                const auto blob=cifra::pq::wrap(in.value,recovery.value,public_key);
+                PendingFile file(out,blob.data(),blob.size(),check);file.publish();check();file.retain();
+            }else{
+                seed.value=read_file(args.get("--seed"),cifra::pq::SEED,check);
+                if(!cifra::pq::unwrap(in.value,recovery.value,seed.value,key.value)){
+                    std::cerr<<"Falha de autenticacao\n";return 2;
+                }
+                write_volatile(*output,key.value.data(),key.value.size(),check);
+            }
+            return 0;
+        }
         if(command=="authority-gen"){
             args.allow({"--secret-out","--public-out"},false);
             const auto& secret=args.get("--secret-out");const auto& pub=args.get("--public-out");
@@ -437,7 +484,7 @@ static int run_main(int argc,char** argv){
             rxplatform::DmaWatch watch;
             auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
             auto archive=[](const cifra::Bytes& v){
-                return v.size()>=cifra::HEADER_SIZE&&std::memcmp(v.data(),"RXCIFR15",8)==0;
+                return v.size()>=cifra::HEADER_SIZE&&std::memcmp(v.data(),"RXCIFR1",7)==0&&(v[7]=='5'||v[7]=='6');
             };
             check();cifra::Access access;
             if(pack){
@@ -445,7 +492,7 @@ static int run_main(int argc,char** argv){
                 if(capacity>cifra::opaque::MAX_CAPACITY)throw std::invalid_argument("Capacidade de slot excedida");
                 const auto a=read_file(args.get("--first"),size_t(capacity),check);
                 const auto b=read_file(args.get("--second"),size_t(capacity),check);
-                if(!archive(a)||!archive(b))throw std::invalid_argument("Informe dois arquivos RXCIFR15 ja cifrados");
+                if(!archive(a)||!archive(b))throw std::invalid_argument("Informe dois arquivos RXCIFR15/16 ja cifrados");
                 SecretBytes ca,cb;
                 ca.value=read_file(args.get("--first-key"),1280,check);
                 cb.value=read_file(args.get("--second-key"),1280,check);
@@ -481,7 +528,10 @@ static int run_main(int argc,char** argv){
             cifra::Envelope e;Secrets s;read_secret(args.get("--key"),s.key,"A chave",output_check);
             if(args.has("--salt"))read_secret(args.get("--salt"),e.salt,"O salt",output_check);
             else cifra::remote::fill(e.salt.data(),e.salt.size(),nullptr,output_check);
-            if(args.has("--block")){SecretBytes b;b.value=read_file(args.get("--block"),cifra::MAX_PLAIN,output_check);e.challenge=cifra::hash("RXC/CHALLENGE/v15",b.value.data(),b.value.size());}
+            if(args.has("--block")){SecretBytes b;b.value=read_file(args.get("--block"),cifra::MAX_PLAIN,output_check);cifra::Bytes transcript{'R','X','C','/','C','H','A','L','L','E','N','G','E','/','v','1','6'};
+                transcript.insert(transcript.end(),b.value.begin(),b.value.end());
+                auto expanded=cifra::blake_long(transcript.data(),transcript.size(),e.challenge.size());
+                std::copy(expanded.begin(),expanded.end(),e.challenge.begin());}
             else random_bytes(e.challenge.data(),e.challenge.size());
             SecretBytes plain;plain.value=read_file(args.get("--in"),cifra::MAX_PLAIN,output_check);
             if(stopped)return 130;
@@ -521,7 +571,7 @@ static int run_main(int argc,char** argv){
             }
             auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_PLAIN+cifra::HEADER_SIZE+48,command=="unlock"?Check(output_check):Check{}));
             if(command=="info"){
-                std::cout<<"Formato: RXCIFR15\nCifra: v0.16, estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; AES-256-GCM externo\nEpoca declarada: "<<e.policy.epoch<<"\nBytes originais: "<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
+                std::cout<<"Formato: RXCIFR"<<e.version<<"\nCifra: v0.16, estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; "<<(e.version==cifra::PQ_FORMAT_VERSION?"ChaCha20 + HMAC-SHA512/256 externo":"AES-256-GCM externo")<<"\nEpoca declarada: "<<e.policy.epoch<<"\nBytes originais: "<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
             }
             if(stopped)return 130;
             cifra::Access access;SecretBytes plain;
@@ -538,7 +588,7 @@ static int run_main(int argc,char** argv){
     }catch(const cifra::output::VolatileOutputError& ex) {
         std::cerr<<"Erro: "<<ex.what()<<"\n";return stopped?130:1;
     }catch(const std::exception& ex){
-        if(argc>1&&(std::string(argv[1])=="unlock"||std::string(argv[1])=="opaque-unpack")){std::cerr<<"Falha de autenticacao\n";return stopped?130:2;}
+        if(argc>1&&(std::string(argv[1])=="unlock"||(std::string(argv[1])=="opaque-unpack"||std::string(argv[1])=="pq-key-unwrap"))){std::cerr<<"Falha de autenticacao\n";return stopped?130:2;}
         std::cerr<<"Erro: "<<ex.what()<<"\n";return stopped?130:1;
     }
 }
@@ -550,17 +600,26 @@ int main(int argc,char** argv){
     if(rx_security_disable_dumps()){
         std::cerr<<"Erro: "<<rx_security_error()<<'\n';return 1;
     }
+    if(!cifra::integrity::verify_before_secret()){
+        // Fail before secrets exist. No signal, dump or cleanup bypass.
+        std::cerr<<"Erro: integridade do executavel nao verificada\n";return 74;
+    }
     // Help/version contain no secrets and remain available to diagnose setup.
     if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"||std::string(argv[1])=="--version")
         return run_main(argc,argv);
     try {
+        rxargon::require_indirect_branch_mitigation();
+        rxargon::require_branch_history_policy();
         rxsecure::require();
+        if(std::signal(SIGPWR,interrupt)==SIG_ERR)
+            throw std::runtime_error("Sinal de energia indisponivel");
+        cifra::power::Guard power_operation(stopped);
         int result=1;
         rxsecure::Thread operation([&](){result=run_main(argc,argv);},2*1024*1024);
         operation.join();
         return result;
     } catch(const std::exception& ex) {
-        if(argc>1&&(std::string(argv[1])=="unlock"||std::string(argv[1])=="opaque-unpack")){std::cerr<<"Falha de autenticacao\n";return 2;}
+        if(argc>1&&(std::string(argv[1])=="unlock"||(std::string(argv[1])=="opaque-unpack"||std::string(argv[1])=="pq-key-unwrap"))){std::cerr<<"Falha de autenticacao\n";return 2;}
         std::cerr<<"Erro: "<<ex.what()<<"\n";return 1;
     }
 }

@@ -157,7 +157,15 @@ static void next_addresses(block *address, block *input, const block *zero, uint
     fill_block(zero, address, address, 0, jitter, rng);
 }
 
-void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
+/* Do not let compiler branches select the transient load address. CMP/SBB
+ * gives an all-ones mask iff i < n. Keep invalid input fatal to the slice. */
+static inline uint64_t range_mask(uint64_t i,uint64_t n){
+    uint64_t mask;
+    __asm__ __volatile__("cmpq %[n],%[i]; sbbq %[m],%[m]"
+        : [m] "=&r"(mask) : [n] "r"(n), [i] "r"(i) : "cc");
+    return mask;
+}
+int rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 	argon2_position_t position) {
 	block *ref_block = NULL, *curr_block = NULL;
 	block address_block, input_block, zero_block;
@@ -176,9 +184,13 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 #endif
 	uint32_t i;
 
-	if (instance == NULL) {
-		return;
-	}
+    if (!instance || !instance->memory || !instance->lanes ||
+        instance->segment_length<2 || position.lane>=instance->lanes ||
+        position.pass>=instance->passes || position.slice>=4 ||
+        (uint64_t)instance->segment_length*4!=instance->lane_length ||
+        (uint64_t)instance->lane_length*instance->lanes!=instance->memory_blocks)
+        return -1;
+    int result=0;
 
     if (instance->cancel_check && instance->cancel_check(instance->cancel_context))
         goto cleanup;
@@ -228,12 +240,17 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 
 		/* 1.2 Computing the index of the reference block */
 		/* 1.2.1 Taking pseudo-random value from the previous block */
+        const uint64_t prev_mask=range_mask(prev_offset,instance->memory_blocks);
+        const uint64_t curr_mask=range_mask(curr_offset,instance->memory_blocks);
+        if (!(prev_mask&curr_mask)) {result=-1;goto cleanup;}
+        const uint64_t safe_prev=prev_offset&prev_mask;
+        const uint64_t safe_curr=curr_offset&curr_mask;
         if (independent) {
             if (i % ARGON2_ADDRESSES_IN_BLOCK == 0)
                 next_addresses(&address_block, &input_block, &zero_block, &jitter, rng);
             pseudo_rand = address_block.v[i % ARGON2_ADDRESSES_IN_BLOCK];
         } else {
-            pseudo_rand = instance->memory[prev_offset].v[0];
+            pseudo_rand = instance->memory[safe_prev].v[0];
         }
 
 		/* 1.2.2 Computing the lane of the reference block */
@@ -252,20 +269,22 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 			ref_lane == position.lane);
 
 		/* 2 Creating a new block */
-		ref_block =
-			instance->memory + instance->lane_length * ref_lane + ref_index;
-		curr_block = instance->memory + curr_offset;
+        const uint64_t lane_mask=range_mask(ref_lane,instance->lanes);
+        const uint64_t ref_mask=range_mask(ref_index,instance->lane_length);
+        if (!(lane_mask&ref_mask)) {result=-1;goto cleanup;}
+        ref_block=instance->memory+instance->lane_length*(ref_lane&lane_mask)+(ref_index&ref_mask);
+        curr_block=instance->memory+safe_curr;
 		if (ARGON2_VERSION_10 == instance->version) {
 			/* version 1.2.1 and earlier: overwrite, not XOR */
-			fill_block(instance->memory + prev_offset, ref_block, curr_block, 0, &jitter, rng);
+			fill_block(instance->memory + safe_prev, ref_block, curr_block, 0, &jitter, rng);
 		}
 		else {
 			if (0 == position.pass) {
-				fill_block(instance->memory + prev_offset, ref_block,
+				fill_block(instance->memory + safe_prev, ref_block,
 					curr_block, 0, &jitter, rng);
 			}
 			else {
-				fill_block(instance->memory + prev_offset, ref_block,
+				fill_block(instance->memory + safe_prev, ref_block,
 					curr_block, 1, &jitter, rng);
 			}
 		}
@@ -279,4 +298,5 @@ cleanup:
     rx_secure_wipe(&address_block, sizeof(address_block));
     rx_secure_wipe(&input_block, sizeof(input_block));
     rx_secure_wipe(&zero_block, sizeof(zero_block));
+    return result;
 }

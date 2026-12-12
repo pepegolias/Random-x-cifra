@@ -274,6 +274,7 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
        rx_secure_protect(const_cast<uint8_t*>(secret),secret_size)||
        rx_secure_protect(out,out_size))
         throw std::runtime_error("Protecao obrigatoria das entradas/saida Argon2id falhou");
+    require_indirect_branch_mitigation();
     physical_cpus(lanes+1); // Refuse a reader lacking the recorded number of cores before allocation.
     const uint32_t blocks=(memory/(4*lanes))*(4*lanes);
     if (uint64_t(blocks)*sizeof(block)>std::numeric_limits<size_t>::max())

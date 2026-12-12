@@ -15,6 +15,10 @@ using State=rxsecure::Array<uint8_t,STATE_BYTES>;
 // Reversible for a fixed domain and context, not a one-way password KDF.
 State argon(const State& input,const char* domain,const void* context,size_t size,
             bool inverse=false,uint32_t memory=1048576,uint32_t passes=rxargon::PASSES,uint32_t lanes=rxargon::effective_lanes());
+// RXCIFR16: each Argon2id call has exactly 64-byte raw output and a
+// 64-byte domain-separated salt derived from the complete archive salt.
+State argon_v16(const State&,const uint8_t* salt,size_t salt_size,const void* context,size_t size,
+                bool inverse=false,uint32_t memory=1048576,uint32_t passes=rxargon::PASSES,uint32_t lanes=rxargon::effective_lanes());
 // Complete state enters/leaves this API. Internally invokes four RandomX VMs,
 // using the current 640-byte half as each cache key and a 640-byte round mask.
 State randomx(const State& input,const void* context,size_t size,

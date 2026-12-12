@@ -49,11 +49,11 @@ CurlApi::CurlApi(){
 CurlApi::~CurlApi(){}
 } }
 extern "C" {
-int CRYPTO_set_mem_functions(CRYPTO_malloc_fn m,CRYPTO_realloc_fn r,CRYPTO_free_fn f) {
+int __wrap_CRYPTO_set_mem_functions(CRYPTO_malloc_fn m,CRYPTO_realloc_fn r,CRYPTO_free_fn f) {
     void* p=m(7,"test",1);if(!p)fail();std::memcpy(p,"fixture",7);
     p=r(p,17,"test",2);if(!p||std::memcmp(p,"fixture",7))fail();f(p,"test",3);return 1;
 }
-void OPENSSL_cleanup(void){}
+void __wrap_OPENSSL_cleanup(void){}
 CURLcode curl_global_init_mem(long,curl_malloc_callback m,curl_free_callback f,curl_realloc_callback r,curl_strdup_callback s,curl_calloc_callback c) {
     memory_alloc=m;memory_free=f;void* p=c(4,4);if(!p)fail();
     for(int i=0;i<16;++i)if(static_cast<unsigned char*>(p)[i])fail();

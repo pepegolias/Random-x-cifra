@@ -40,9 +40,14 @@ static const char* thp_policy = "not-inspected";
 struct allocation { size_t length; size_t payload; uint64_t magic; };
 #define RX_ALLOCATION_MAGIC UINT64_C(0x5258435345433931)
 
-static void zero_bytes(void* memory, size_t size) {
+static inline void zero_bytes(void* memory, size_t size) {
+#if defined(RXC_HERMETIC_BUILD) && defined(__x86_64__)
+    // Keep the final zero pass in-line in the hermetic executable.
+    __asm__ __volatile__("cld; rep stosb" : "+D"(memory), "+c"(size) : "a"(0) : "memory", "cc");
+#else
     explicit_bzero(memory, size);
     __asm__ __volatile__("" : : "r"(memory) : "memory");
+#endif
 }
 
 void rx_security_fatal(const char* message) {
