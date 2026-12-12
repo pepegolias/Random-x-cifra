@@ -1,4 +1,6 @@
 #include "argon2id_hash.hpp"
+#include "argon2id_integrity.hpp"
+#include "argon2id_schedule.hpp"
 #include "cpu_hardening.hpp"
 #include "argon2_core.h"
 #include "blake2/blake2.h"
@@ -172,17 +174,25 @@ void fill_parallel(argon2_instance_t& inst){
         FillCancellation cancel(operation,local_monitor.get());
         cancel.check();cancel.rethrow();
         const auto cpus=physical_cpus(lanes);
-        for(uint32_t pass=0;pass<passes;++pass) {
+        integrity::Progress progress(passes);
+        while(progress.more()) {
+            const uint32_t pass=progress.pass();
             for(uint8_t slice=0;slice<4;++slice) {
+                progress.before_slice(pass,slice);
                 cancel.check();cancel.rethrow();
+                integrity::public_work();
                 SliceMonitor monitor(cancel);
                 FillCallbackScope callbacks(inst,monitor);
                 std::vector<std::unique_ptr<rxsecure::Thread>> workers;
                 workers.reserve(lanes);
                 std::exception_ptr creation_failure;
                 try {
-                    for(uint32_t lane=0;lane<lanes;++lane) {
-                        argon2_position_t pos{pass,lane,slice,0};
+                    const auto word=[](){uint32_t n;rx_secure_random(&n,sizeof(n));return n;};
+                    const auto order=schedule::lane_order(lanes,word);
+                    for(uint32_t slot=0;slot<lanes;++slot) {
+                        const uint32_t lane=order[slot];
+                        const uint32_t seed=word();
+                        argon2_position_t pos{pass,lane,slice,0,seed?seed:1u};
                         workers.emplace_back(new rxsecure::Thread([&inst,&cpus,&cancel,&monitor,pos](){
                             try {
                                 pin_current_thread(cpus[pos.lane]);
@@ -209,9 +219,12 @@ void fill_parallel(argon2_instance_t& inst){
                 if(creation_failure)std::rethrow_exception(creation_failure);
                 cancel.rethrow();
                 rx_argon2id_after_slice(&inst,pass,slice);
+                progress.after_slice(pass,slice);
                 cancel.check();cancel.rethrow();
             }
+            progress.after_pass();
         }
+        progress.finish();
     } catch(...) {
         rx_secure_wipe(inst.memory,matrix_bytes);
         throw;
@@ -244,7 +257,7 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
     Matrix mem(size_t(blocks)*sizeof(block));
     argon2_context ctx{};
     rxsecure::Guard context_guard(&ctx,sizeof(ctx));
-    ctx.out=out; ctx.outlen=uint32_t(out_size);
+    ctx.outlen=uint32_t(out_size);
     ctx.pwd=const_cast<uint8_t*>(key); ctx.pwdlen=uint32_t(key_size);
     ctx.salt=const_cast<uint8_t*>(salt); ctx.saltlen=uint32_t(salt_size);
     ctx.t_cost=passes; ctx.m_cost=memory; ctx.lanes=lanes; ctx.threads=lanes;
@@ -257,29 +270,26 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
     inst.memory_blocks=blocks; inst.segment_length=blocks/(lanes*4);
     inst.lane_length=inst.segment_length*4; inst.lanes=lanes;
     inst.threads=lanes; inst.type=Argon2_id; inst.impl=rx_argon2id_fill_segment;
-    rxsecure::Array<uint8_t,72> seed;
-    initial_digest(seed.data(),ctx,Argon2_id,split_secret);
-    inst.context_ptr=&ctx;rxa2_fill_first_blocks(seed.data(),&inst);
-    fill_parallel(inst);
-    block last{};
-    rxsecure::Guard last_guard(&last,sizeof(last));
-    for(uint32_t lane=0;lane<lanes;++lane)
-        for(size_t i=0;i<128;++i) last.v[i]^=inst.memory[(lane+1)*inst.lane_length-1].v[i];
-    uint8_t bytes[1024];
-    rxsecure::Guard bytes_guard(bytes,sizeof(bytes));
-    for(size_t i=0;i<128;++i) store64(bytes+8*i,last.v[i]);
-    Operation::check_current_dma();
-    try {
-        check_interruption();
-        blake2b_long(out,out_size,bytes,sizeof(bytes));
-        Operation::check_current_dma();
-        check_interruption();
-    } catch(...) {
-        rx_secure_wipe(out,out_size);
-        throw;
-    }
-    // Cooperative checks cannot exclude an event after the last poll, nor
-    // cover publication or use by a caller after this derivation returns.
+    const auto check=[&](){check_interruption();Operation::check_current_dma();};
+    const auto derive_once=[&](uint8_t* candidate){
+        ctx.out=candidate;
+        rxsecure::Array<uint8_t,72> seed;
+        initial_digest(seed.data(),ctx,Argon2_id,split_secret);
+        inst.context_ptr=&ctx;rxa2_fill_first_blocks(seed.data(),&inst);
+        fill_parallel(inst);
+        block last{};
+        rxsecure::Guard last_guard(&last,sizeof(last));
+        for(uint32_t lane=0;lane<lanes;++lane)
+            for(size_t i=0;i<128;++i)last.v[i]^=inst.memory[(lane+1)*inst.lane_length-1].v[i];
+        uint8_t bytes[1024];
+        rxsecure::Guard bytes_guard(bytes,sizeof(bytes));
+        for(size_t i=0;i<128;++i)store64(bytes+8*i,last.v[i]);
+        check();
+        if(blake2b_long(candidate,out_size,bytes,sizeof(bytes)))integrity::fail();
+        check();
+    };
+    integrity::verify(static_cast<uint8_t*>(mem.data()),size_t(blocks)*sizeof(block),
+                      out,out_size,check,derive_once);
 }
 
 void hash(const char* domain,const void* input,size_t n,void* out,size_t len){

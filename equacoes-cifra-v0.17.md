@@ -938,3 +938,89 @@ função PoW por um oráculo de teste que rejeita os primeiros 512 nonces e acei
 verifica destruição dos observadores e limpeza do output de preparação,
 inclusive falha ao criar o observador. É um teste de controle de fluxo com
 valores sintéticos, não uma alteração do hash ou dificuldade na produção.
+
+## Adenda #07 — verificação redundante do Argon2id
+
+O preenchimento verifica dois contadores de passe, \(u\) crescente e \(d\)
+decrescente, com \(u+d=t\). Após concluir a fatia \(s\in\{0,1,2,3\}\) do
+passe \(u\), o número acumulado de fatias concluídas é \(4u+s+1\).
+A aceitação final exige simultaneamente \(u=t\), \(d=0\) e \(4t\) fatias.
+
+Nas derivações que retornam bytes, execute duas vezes a mesma construção
+e os mesmos parâmetros. Denote por \(M_i\) os bytes da matriz final e por
+\(Z_i\) a saída candidata de comprimento solicitado da execução \(i\).
+Calcule, em cada execução:
+
+\[
+D_i=\operatorname{BLAKE2b}_{128}
+ (\texttt{RXC/ARGON2ID/MATRIX-CHECK/v1}\parallel M_i).
+\]
+
+A matriz é reutilizada e limpa entre execuções. Os bytes de \(M_i\) são
+lidos na ordem da memória da mesma máquina; este diagnóstico não é um
+valor de protocolo, não é serializado nem altera a KDK. Devolva \(Z_1\)
+somente se \(D_1=D_2\) e \(Z_1=Z_2\) e as verificações de execução
+tiverem passado. Uma divergência limpa a matriz e a saída sob controle
+da operação e impede a publicação; a CLI retorna erro sem indicar a
+fatia que divergiu. A construção matemática da cifra e do formato
+RXCIFR15 não mudam.
+
+Os workers de preenchimento do cache também usam os contadores. A
+dupla execução integral e a comparação de saída são específicas da
+função que devolve bytes de derivação. O trabalho fictício usa apenas
+aritmética pública e quantidade aleatória limitada, sem afetar o
+estado de cifra. Não há garantia de mascaramento físico. A repetição
+temporal compartilha CPU, código e entradas: erros iguais nas duas
+execuções, ou que alterem a verificação, podem escapar. Não é prova
+contra manipulação de hardware. Duplica o preenchimento da KDF, não
+seu tamanho de matriz; o custo exato deve ser medido no host.
+
+## Adenda #08 — diversificação temporal sem mudar o Argon2id
+
+Para cada passe \(p\) e fatia \(s\), amostre a permutação uniforme
+\(\pi_{p,s}\) das \(L\) faixas com o CSPRNG local. Crie os workers na
+ordem \(\pi_{p,s}(0),\ldots,\pi_{p,s}(L-1)\). A permutação não altera o
+ID da faixa, a ordem de blocos dentro dela, os índices de referência
+nem a barreira entre fatias. A ordem real de execução continua sujeita
+ao escalonador. Conforme as dependências do Argon2id, outra faixa não
+pode referenciar o segmento atualmente sendo escrito na mesma fatia.
+
+Entre os dois grupos de rodadas AVX2 de cada compressão, avance um estado
+pseudoaleatório público semeado pelo CSPRNG para o worker e faça de
+zero a sete passos de aritmética sem usar os operandos da cifra. Não há
+essa operação sobre a própria matriz. As somas BlaMka, rotações e XORs
+de \(G\) permanecem idênticas. A verificação redundante da #07 continua
+adaptada ao mesmo resultado, inclusive com cronogramas variados.
+
+A expressão \(G(A\oplus R_1,B\oplus R_2)\) seguida de desfazer XOR
+não é equivalente a \(G(A,B)\): BlaMka contém soma modular e
+multiplicação. Não foi implementado um mascaramento algébrico dos
+registradores com essa expressão. A diversificação não é garantia de
+resistência a DPA/EMA nem prova de que os registradores não contêm
+intermediários. Isso exigiria uma construção mascarada validada e
+medições de vazamento no hardware-alvo.
+
+O verificador de perfil de energia apenas lê os controles do Linux.
+Turbo/boost e estados ociosos profundos são uma configuração do host;
+a cifra não altera a configuração global nem a usa como prova de
+ausência de vazamento.
+
+### Modelo funcional de três compartilhamentos (não ligado ao motor)
+
+Para \(x=x_0\oplus x_1\oplus x_2\), XOR, deslocamento e rotação são
+lineares e aplicados a cada compartilhamento. Para o produto booleano
+\(x\land y\), inicialize \(z_i=x_i\land y_i\); para cada \(i<j\),
+amostre uma palavra nova \(r_{ij}\), aplique XOR de \(r_{ij}\) a
+\(z_i\) e de \(r_{ij}\oplus(x_i\land y_j)\oplus(x_j\land y_i)\) a
+\(z_j\). A recomposição resulta em \(x\land y\).
+
+O modelo usa esses produtos numa rede de carries para a soma modular,
+e composição de parciais com soma para multiplicar os 32 bits baixos.
+Isso preserva \(x+y+2(x\bmod 2^{32})(y\bmod 2^{32})\bmod 2^{64}\)
+e permite testar G sem a incorreta aplicação de XOR à entrada de uma
+operação não linear. A igualdade algébrica, por si só, não assegura
+mascaramento de segunda ordem em hardware real. O modelo de referência Python não está no caminho de derivação. O
+perfil experimental nativo aplica as mesmas operações em três
+compartilhamentos, com redução carry-save para os parciais do produto.
+As partes são recompostas só após as duas permutações e o XOR de
+realimentação. A máscara nativa é o perfil padrão.

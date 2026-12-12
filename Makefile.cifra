@@ -1,10 +1,25 @@
 # Local Linux x86-64 build. CLI requires system libcurl (OpenSSL) and libcrypto.
+.DEFAULT_GOAL := all
 CXX ?= g++
 CC ?= gcc
 AR ?= ar
 BUILD ?= build-cifra
 OPT ?= -O2
 STATIC ?= 0
+MASKED_ARGON2 ?= 1
+ifneq ($(MASKED_ARGON2),0)
+ifneq ($(MASKED_ARGON2),1)
+$(error MASKED_ARGON2 must be 0 or 1)
+endif
+endif
+$(BUILD)/.argon2-mask-$(MASKED_ARGON2):
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/.argon2-mask-0 $(BUILD)/.argon2-mask-1
+	@touch $@
+$(BUILD)/src/argon2id_fill.o: src/argon2id_fill.c $(BUILD)/.argon2-mask-$(MASKED_ARGON2)
+ifeq ($(MASKED_ARGON2),1)
+$(BUILD)/src/argon2id_fill.o: CFLAGS += -DRX_MASKED_ARGON2
+endif
 CURL_LIBS ?= -lcrypto -ldl
 CPPFLAGS += -Isrc -Icifra -DHAVE_POSIX_MEMALIGN
 CXXFLAGS += $(OPT) -std=c++11 -maes -pthread -fPIC -fstack-protector-strong -fcf-protection=full -fstack-usage
@@ -355,3 +370,31 @@ kdf-seccomp-test: $(BUILD)/kdf-seccomp-tests $(BUILD)/kdf-worker-cancel-tests $(
 .PHONY: selinux-sigstop-test
 selinux-sigstop-test:
 	python3 tests/cifra/selinux_sigstop.py
+
+$(BUILD)/argon2id-integrity-tests: $(BUILD)/tests/cifra/argon2id_integrity.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: argon2id-integrity-test
+argon2id-integrity-test: $(BUILD)/argon2id-integrity-tests
+	$(BUILD)/argon2id-integrity-tests
+-include $(BUILD)/tests/cifra/argon2id_integrity.d
+
+$(BUILD)/argon2id-schedule-tests: $(BUILD)/tests/cifra/argon2id_schedule.o
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: argon2id-schedule-test
+argon2id-schedule-test: $(BUILD)/argon2id-schedule-tests
+	$(BUILD)/argon2id-schedule-tests
+	python3 tests/cifra/argon2_power.py
+-include $(BUILD)/tests/cifra/argon2id_schedule.d $(BUILD)/tests/cifra/argon2id_scalar_reference.d
+
+.PHONY: argon2id-power-apply-test
+argon2id-power-apply-test:
+	python3 tests/cifra/argon2_power_apply.py
+	python3 tests/cifra/argon2_masked_reference.py
+
+$(BUILD)/argon2-masked-native-tests: $(BUILD)/tests/cifra/argon2_masked_native.o $(BUILD)/librandomx.a
+	$(CC) $^ $(LDFLAGS) -o $@
+.PHONY: argon2id-masked-native-test
+argon2id-masked-native-test: $(BUILD)/argon2-masked-native-tests $(BUILD)/kdf-seccomp-oracle-tests
+	$(BUILD)/argon2-masked-native-tests
+	$(BUILD)/kdf-seccomp-oracle-tests
+-include $(BUILD)/tests/cifra/argon2_masked_native.d
