@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -12,7 +13,15 @@ def run(*command):
     env = dict(os.environ, LC_ALL="C")
     return subprocess.run(command, check=True, text=True, capture_output=True, env=env).stdout
 
-def seal(path, hermetic, sign_key):
+def seal(path, hermetic, sign_key, require_shstk=False):
+    if require_shstk:
+        props = run("readelf", "-nW", str(path))
+        have_property = any("SHSTK" in re.split(r"[,;\s]+", group)
+                            for group in re.findall(r"x86 feature:([^;\n]+)", props))
+        headers = run("readelf", "-lW", str(path))
+        if not have_property or not any(row.split()[:1] == ["GNU_PROPERTY"]
+                                        for row in headers.splitlines()):
+            raise ValueError("CLI must request SHSTK via PT_GNU_PROPERTY")
     if hermetic:
         program_headers = run("readelf", "-lW", str(path))
         dynamic = run("readelf", "-dW", str(path))
@@ -64,8 +73,9 @@ if __name__ == "__main__":
     parser.add_argument("elf", type=Path)
     parser.add_argument("--hermetic", action="store_true")
     parser.add_argument("--sign-key", type=Path)
+    parser.add_argument("--require-shstk", action="store_true")
     args = parser.parse_args()
     try:
-        seal(args.elf.resolve(strict=True), args.hermetic, args.sign_key)
+        seal(args.elf.resolve(strict=True), args.hermetic, args.sign_key, args.require_shstk)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"ELF seal failed: {getattr(error, 'stderr', '') or error}\n")

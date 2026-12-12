@@ -30,11 +30,14 @@ namespace rxargon {
 namespace {
 thread_local const BoundContext* bound=nullptr;
 thread_local const std::atomic<bool>* interruption=nullptr;
+thread_local IdleScope::Shield idle_shield=nullptr;
 void check_interruption() {
     if(interruption&&interruption->load(std::memory_order_relaxed))
         throw std::runtime_error("Argon2id interrompido");
 }
 }
+IdleScope::IdleScope(Shield shield) noexcept:previous_(idle_shield){idle_shield=shield;}
+IdleScope::~IdleScope(){idle_shield=previous_;}
 InterruptionScope::InterruptionScope(const std::atomic<bool>& flag) noexcept
     :previous_(interruption){interruption=&flag;}
 InterruptionScope::~InterruptionScope(){interruption=previous_;}
@@ -271,6 +274,7 @@ void fill_parallel(argon2_instance_t& inst){
                 FillCallbackScope callbacks(inst,monitor);
                 const WorkerArena worker_arena(inst);
                 const auto& worker_record=worker_arena.record();
+                std::array<rxsecure::Array<uint8_t,16>,64> canaries{};
                 std::array<std::unique_ptr<rxsecure::Thread>,64> workers;
                 size_t started=0;
                 std::exception_ptr creation_failure;
@@ -281,13 +285,23 @@ void fill_parallel(argon2_instance_t& inst){
                         const uint32_t lane=order[slot];
                         const uint32_t seed=word();
                         argon2_position_t pos{pass,lane,slice,0,seed?seed:1u};
-                        workers[started].reset(new rxsecure::Thread([&worker_record,&cpus,&cancel,&monitor,pos](){
+                        auto* token=&canaries[slot];
+                        rx_secure_random(token->data(),token->size());
+                        workers[started].reset(new rxsecure::Thread([&worker_record,&cpus,&cancel,&monitor,pos,token](){
+                            volatile uint8_t canary[16];
+                            for(unsigned j=0;j<16;++j)canary[j]=(*token)[j];
                             try {
                                 pin_current_thread(cpus[pos.lane]);
                                 require_indirect_branch_mitigation();
                                 restrict_kdf_worker(); // after pthread setup, before touching the matrix
                                 rx_argon2id_fill_segment(&worker_record,pos);
                             } catch(...) {cancel.fail(std::current_exception());}
+                            unsigned diff=0;
+                            for(unsigned j=0;j<16;++j){diff|=canary[j]^(*token)[j];canary[j]=0;}
+                            if(diff){
+                                try {throw std::runtime_error("Canario de tarefa Argon2id alterado");}
+                                catch(...) {cancel.fail(std::current_exception());}
+                            }
                             monitor.finished();
                         }));
                         ++started;
@@ -338,6 +352,12 @@ void fill_parallel(argon2_instance_t& inst){
                 cancel.check();cancel.rethrow();
             }
             if(operation)operation->check_dram_guards();
+            if(idle_shield){
+                idle_shield(reinterpret_cast<uint8_t*>(inst.memory),matrix_bytes,[](void* opaque){
+                    auto& stop=*static_cast<FillCancellation*>(opaque);
+                    stop.check();stop.rethrow();
+                },&cancel);
+            }
             progress.after_pass();
         }
         progress.finish();

@@ -74,3 +74,7 @@ Veja [limpeza de registradores SIMD](README-SIMD-23.md).
 
 Veja [arena protegida e metadados imutáveis](README-ARENA-24.md).
 Veja [triagem da plataforma antes das credenciais](README-PLATAFORMA-25.md).
+
+Veja [Shadow Stack e pilha de sinais](README-CET-26.md).
+Veja [política sem swap e cifragem nas pausas](README-SWAP-27.md).
+Veja [pacotes de tamanho aproximado](README-PADDING-28.md).
