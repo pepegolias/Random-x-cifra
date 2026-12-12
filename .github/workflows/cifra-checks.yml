@@ -15,14 +15,31 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-          ref: ${{ format('refs/heads/{0}', github.event.pull_request.head.ref || github.ref_name) }}
-      - name: Verify source revision
+      - name: Fetch and verify exact source revision
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          SOURCE_REF: ${{ format('refs/heads/{0}', github.event.pull_request.head.ref || github.ref_name) }}
+          CI_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            git init --object-format=sha256
+          elif [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            git init --object-format=sha1
+          else
+            echo 'Unsupported commit identifier' >&2
+            exit 1
+          fi
+          [[ "$SOURCE_REF" == refs/heads/* ]] || exit 1
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$CI_TOKEN" | base64 -w0)
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_SHA"
+          git -c advice.detachedHead=false checkout --detach FETCH_HEAD
       - name: Build prerequisites
         run: sudo apt-get update && sudo apt-get install -y libssl-dev libcurl4-openssl-dev
       - name: Native build, smoke, transport and gate fixtures
@@ -40,14 +57,31 @@ jobs:
       matrix:
         shared: ['OFF', 'ON']
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-          ref: ${{ format('refs/heads/{0}', github.event.pull_request.head.ref || github.ref_name) }}
-      - name: Verify source revision
+      - name: Fetch and verify exact source revision
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          SOURCE_REF: ${{ format('refs/heads/{0}', github.event.pull_request.head.ref || github.ref_name) }}
+          CI_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            git init --object-format=sha256
+          elif [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            git init --object-format=sha1
+          else
+            echo 'Unsupported commit identifier' >&2
+            exit 1
+          fi
+          [[ "$SOURCE_REF" == refs/heads/* ]] || exit 1
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$CI_TOKEN" | base64 -w0)
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_SHA"
+          git -c advice.detachedHead=false checkout --detach FETCH_HEAD
       - name: Build prerequisites
         run: sudo apt-get update && sudo apt-get install -y libssl-dev libcurl4-openssl-dev
       - name: CMake build
