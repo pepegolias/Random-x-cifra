@@ -49,6 +49,10 @@ Salt unwrap_salt(const WrappedSalt& input,const rxsecure::Split& pepper) {
 }
 Salt hybrid_salt(const Salt& input,uint32_t day,uint32_t group,uint32_t user,
                  uint32_t sequence,bool salt_file) {
+    return hybrid_salt(input,day,group,user,sequence,salt_file,{});
+}
+Salt hybrid_salt(const Salt& input,uint32_t day,uint32_t group,uint32_t user,
+                 uint32_t sequence,bool salt_file,const timeguard::Check& check,const rxsecure::Split* pepper) {
     // POSIX fork children must exec; use the existing memory security gate
     // before any salt side effect. VM generation and entropy are never cached.
     rxsecure::require();
@@ -112,11 +116,24 @@ Salt hybrid_salt(const Salt& input,uint32_t day,uint32_t group,uint32_t user,
     }
     for(uint32_t v:{day,group,user,sequence})
         for(unsigned j=0;j<4;++j)material.push_back(uint8_t(v>>(8*j)));
-    const auto hardware=tpm::next_hardware_counter();
+    // Standalone legacy salt-transcript callers keep their encoding; all
+    // credential and archive entry points supply the protected device pepper.
+    timeguard::Epoch epoch{};
+    if(pepper)epoch=timeguard::admit(salt_file?"saltgen":"archive-seal",[&]{
+        check_generation();
+        if(check)check();
+    },pepper);
+    else epoch.counter=tpm::next_hardware_counter();
+    const auto& hardware=epoch.counter;
     const char hardware_domain[]="RXC/TPM-NV/v1";
     material.insert(material.end(),hardware_domain,hardware_domain+sizeof(hardware_domain));
     material.insert(material.end(),hardware.name.begin(),hardware.name.end());
     for(int j=7;j>=0;--j)material.push_back(uint8_t(hardware.value>>(8*j)));
+    if(pepper){
+        const char delay_domain[]="RXC/SALT/TIME-GUARD/v1";
+        material.insert(material.end(),delay_domain,delay_domain+sizeof(delay_domain));
+        material.insert(material.end(),epoch.delay.begin(),epoch.delay.end());
+    }
     const auto clock_after=detail::sample_salt_clocks();
     // Two ordered snapshots retain the observed variation during this salt
     // generation. They do not measure VM creation/restore, guarantee entropy,

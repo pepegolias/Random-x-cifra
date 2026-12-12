@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+namespace rxsecure { class Split; }
 namespace cifra { namespace tpm {
 using Packet=std::vector<uint8_t>;
 struct Config { uint32_t index; std::array<uint8_t,34> name; };
@@ -19,8 +20,8 @@ Counter next_hardware_counter();
 void enroll_counter_state();
 Counter reserve_counter(Transport&,const Config&,const char* path);
 void initialize_counter_state(Transport&,const Config&,const char* path);
-void enroll_counter_state();
-// Fixture seam: same authenticated TPM transport and on-disk transaction.
-Counter reserve_counter(Transport&,const Config&,const char* path);
-void initialize_counter_state(Transport&,const Config&,const char* path);
+Counter next_protected_counter(const rxsecure::Split&);
+void enroll_protected_counter(const rxsecure::Split&,const char* previous);
+Counter reserve_protected_counter(Transport&,const Config&,const char*,const rxsecure::Split&);
+void initialize_protected_counter(Transport&,const Config&,const char*,const rxsecure::Split&,const char* previous=nullptr);
 }}
