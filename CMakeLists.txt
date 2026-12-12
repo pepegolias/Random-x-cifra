@@ -60,6 +60,7 @@ src/argon2_core.c
 src/argon2_generator.cpp
 src/argon2id_hash.cpp
 src/argon2_vector_clear.S
+src/argon2_worker_arena.cpp
 src/argon2_dram.cpp
 src/argon2_ksm.cpp
 src/argon2_traffic_pages.cpp
@@ -484,7 +485,7 @@ if(RANDOMX_CIFRA_BUILD)
       target_compile_definitions(randomx PRIVATE RXC_HERMETIC_BUILD)
       target_compile_options(randomx-cifra-lib PRIVATE -fPIE -fvisibility=hidden)
     endif()
-    add_executable(randomx-cifra cifra/main.cpp cifra/memory_encryption.cpp cifra/power_guard.cpp cifra/remote_random.cpp cifra/remote_https.cpp ${CIFRA_CURL_SOURCE}
+    add_executable(randomx-cifra cifra/main.cpp cifra/snp_attestation.cpp cifra/platform_qualification.cpp cifra/memory_encryption.cpp cifra/power_guard.cpp cifra/remote_random.cpp cifra/remote_https.cpp ${CIFRA_CURL_SOURCE}
       cifra/execution_integrity.cpp cifra/execution_integrity_stamp.S)
     set_property(TARGET randomx-cifra PROPERTY CXX_STANDARD 11)
     target_include_directories(randomx-cifra PRIVATE ${CURL_INCLUDE_DIRS})

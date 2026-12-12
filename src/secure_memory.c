@@ -454,7 +454,11 @@ void* rx_dma_reservation_acquire(size_t bytes) {
         request.properties != RX_DMA_POOL_CONTINUOUS) {
         errno = ENOTSUP; goto finished;
     }
-    pending.base = rx_direct_mmap(NULL, bytes, PROT_READ|PROT_WRITE, MAP_SHARED, pending.fd, 0);
+    uint64_t address_draw=0;
+    rx_secure_random(&address_draw,sizeof(address_draw));
+    uintptr_t address_hint=UINT64_C(0x10000000000)+
+        ((address_draw&((UINT64_C(1)<<31)-1))*RX_PAGE_BYTES);
+    pending.base = rx_direct_mmap((void*)address_hint,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,pending.fd,0);
     if (pending.base == MAP_FAILED) goto finished;
     /* Verify independent CPU properties; these are not DMA evidence. The
      * kernel sets the no-fork/no-dump flags before mmap returns. */
