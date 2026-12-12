@@ -50,13 +50,13 @@ $(BUILD)/librandomx.a: $(RX_OBJ)
 $(BUILD)/librandomx-cifra.a: $(CIFRA_OBJ)
 	rm -f $@
 	$(AR) rcs $@ $^
-CLI_OBJ = $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
+CLI_OBJ = $(BUILD)/cifra/power_guard.o $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
 $(BUILD)/randomx-cifra: $(CLI_OBJ) $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -o $@
 # A distinct test executable supplies curl and platform fixtures. Production has no
 # endpoint override, canned-response switch, or option to bypass protections.
-$(BUILD)/cifra-entropy-fixture: $(CLI_OBJ) $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+$(BUILD)/cifra-entropy-fixture: $(CLI_OBJ) $(BUILD)/tests/cifra/power_cli_fixture.o $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@ -Wl,--wrap=posix_spawn
 $(BUILD)/https-loader-probe: $(BUILD)/tests/cifra/https_loader_probe.o $(BUILD)/cifra/curl_loader.o
 	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) -lcrypto -ldl -o $@
 entropy-test: $(BUILD)/randomx-cifra $(BUILD)/cifra-entropy-fixture $(BUILD)/https-loader-probe
@@ -295,3 +295,9 @@ $(BUILD)/gate-dma-tests: $(BUILD)/tests/cifra/gate_dma.o $(BUILD)/librandomx-cif
 .PHONY: gate-dma-test
 gate-dma-test: $(BUILD)/gate-dma-tests
 	$(BUILD)/gate-dma-tests
+
+.PHONY: power-guard-test
+$(BUILD)/power-guard-tests: $(BUILD)/tests/cifra/power_guard.o $(BUILD)/cifra/power_guard.o
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=clock_gettime -Wl,--wrap=posix_spawn -o $@
+power-guard-test: $(BUILD)/power-guard-tests
+	$(BUILD)/power-guard-tests
