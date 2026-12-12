@@ -9,7 +9,7 @@ release=${2:-"$src/../release/RandomX-Cifra-RXCIFR15-v0.17-linux-x86_64"}
 for f in randomx-cifra librandomx.a librandomx-cifra.a; do
     [ -f "$build/$f" ] || { echo "Artefato ausente: $build/$f; rode make -f Makefile.cifra all." >&2; exit 1; }
 done
-docs='README-CIFRA.md README-WAV-28.md protocol.md equacoes-cifra-v0.17.md EQUACOES-WAV-28.md TPM-COUNTER.md SECURITY-MEMORY.md VALIDACAO.md CHANGELOG.md'
+docs='README-GUI.md README-CIFRA.md README-WAV-28.md README-ENERGIA-17.md protocol.md equacoes-cifra-v0.17.md EQUACOES-WAV-28.md TPM-COUNTER.md SECURITY-MEMORY.md VALIDACAO.md CHANGELOG.md'
 for f in $docs install.sh LICENSE LICENSE-CIFRA sdk-headers.txt; do test -f "$src/$f"; done
 while IFS= read -r h; do test -f "$src/$h"; done < "$src/sdk-headers.txt"
 mkdir -p -- "$(dirname -- "$release")"
@@ -18,6 +18,8 @@ trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$stage/bin" "$stage/lib" "$stage/include" "$stage/licenses" "$stage/source"
 install -m 0755 "$build/randomx-cifra" "$stage/bin/"
+install -m 0755 "$src/tools/randomx-cifra-gui" "$stage/bin/randomx-cifra-gui"
+printf '%s\n' "SEM R3 · EXECUÇÃO LOCAL" > "$stage/VARIANTE-GUI.txt"
 install -m 0644 "$build/librandomx.a" "$build/librandomx-cifra.a" "$stage/lib/"
 while IFS= read -r h; do install -m 0644 "$src/$h" "$stage/include/"; done < "$src/sdk-headers.txt"
 install -m 0644 "$src/LICENSE" "$src/LICENSE-CIFRA" "$stage/licenses/"
@@ -25,7 +27,7 @@ for f in $docs; do install -m 0644 "$src/$f" "$stage/"; done
 install -m 0755 "$src/install.sh" "$stage/"
 # Explicit allowlist: do not silently include local keys, logs, Git or build outputs.
 (cd "$src" && {
-    printf '%s\0' Makefile.cifra CMakeLists.txt sdk-headers.txt LICENSE LICENSE-CIFRA install.sh package-local.sh
+    printf '%s\0' Makefile.cifra CMakeLists.txt sdk-headers.txt LICENSE LICENSE-CIFRA install.sh package-local.sh tools/randomx-cifra-gui
     for f in $docs; do printf '%s\0' "$f"; done
     for dir in cifra src tests tools doc; do
         [ -d "$dir" ] || continue
