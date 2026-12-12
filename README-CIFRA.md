@@ -71,3 +71,6 @@ Veja [proteção contra deduplicação KSM](README-KSM-21.md).
 
 Veja [integridade da matriz em DRAM](README-DRAM-22.md).
 Veja [limpeza de registradores SIMD](README-SIMD-23.md).
+
+Veja [arena protegida e metadados imutáveis](README-ARENA-24.md).
+Veja [triagem da plataforma antes das credenciais](README-PLATAFORMA-25.md).

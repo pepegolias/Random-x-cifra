@@ -1,4 +1,6 @@
 #include "pq_transport.hpp"
+#include "platform_qualification.hpp"
+#include "snp_attestation.hpp"
 #include "memory_encryption.hpp"
 #include "power_guard.hpp"
 #include "execution_integrity.hpp"
@@ -264,6 +266,17 @@ static int run_main(int argc,char** argv){
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
         if(command=="--version"){std::cout<<"RandomX-Cifra review38-r3-candidate (Intel PMR platform qualification pending) / cifra v0.17 / RXCIFR17 (le RXCIFR15/16) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
+        if(command=="--attestation-check"){
+            cifra::snp::require_debug_clear();
+            cifra::snp::require_guest();
+            std::cout<<"Laudo SEV-SNP e politica assinada verificados; nenhum segredo carregado\n";
+            return 0;
+        }
+        if(command=="--platform-check"){
+            const auto status=cifra::platform::inspect();
+            std::cout<<cifra::platform::description(status)<<'\n';
+            return status==cifra::platform::Status::Admitted?0:1;
+        }
         if(command=="--security-check"){
             std::ifstream smt("/sys/devices/system/cpu/smt/active");
             int enabled=-1;
@@ -606,18 +619,27 @@ int main(int argc,char** argv){
         std::cerr<<"Erro: integridade do executavel nao verificada\n";return 74;
     }
     // Help/version contain no secrets and remain available to diagnose setup.
-    if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"||std::string(argv[1])=="--version")
+    if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"||std::string(argv[1])=="--version"||std::string(argv[1])=="--platform-check"||std::string(argv[1])=="--attestation-check")
         return run_main(argc,argv);
     try {
+        const auto platform=cifra::platform::inspect();
+        const bool guest=platform==cifra::platform::Status::AdvertisedGuest;
+        if(!guest&&platform!=cifra::platform::Status::Admitted)
+            throw std::runtime_error(cifra::platform::description(platform));
+        cifra::snp::require_debug_clear();
         rxargon::require_indirect_branch_mitigation();
-        cifra::memenc::require_active();
         rxargon::require_branch_history_policy();
         rxsecure::require();
+        if(guest)cifra::snp::require_guest();
+        else cifra::memenc::require_active();
         if(std::signal(SIGPWR,interrupt)==SIG_ERR)
             throw std::runtime_error("Sinal de energia indisponivel");
         cifra::power::Guard power_operation(stopped);
         int result=1;
-        rxsecure::Thread operation([&](){result=run_main(argc,argv);},2*1024*1024);
+        rxsecure::Thread operation([&](){
+            cifra::snp::require_debug_clear();
+            result=run_main(argc,argv);
+        },2*1024*1024);
         operation.join();
         return result;
     } catch(const std::exception& ex) {

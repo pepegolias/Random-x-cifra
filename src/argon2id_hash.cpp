@@ -1,4 +1,6 @@
 #include "argon2id_hash.hpp"
+#include "argon2_worker_arena.hpp"
+#include <array>
 #include "argon2_traffic_pages.hpp"
 #include "argon2_ksm.hpp"
 #include "argon2_vector_clear.h"
@@ -267,8 +269,10 @@ void fill_parallel(argon2_instance_t& inst){
                 } coverage(inst,(pass!=0||slice>=2)?traffic.data():nullptr);
                 SliceMonitor monitor(cancel);
                 FillCallbackScope callbacks(inst,monitor);
-                std::vector<std::unique_ptr<rxsecure::Thread>> workers;
-                workers.reserve(lanes);
+                const WorkerArena worker_arena(inst);
+                const auto& worker_record=worker_arena.record();
+                std::array<std::unique_ptr<rxsecure::Thread>,64> workers;
+                size_t started=0;
                 std::exception_ptr creation_failure;
                 try {
                     const auto word=[](){uint32_t n;rx_secure_random(&n,sizeof(n));return n;};
@@ -277,28 +281,29 @@ void fill_parallel(argon2_instance_t& inst){
                         const uint32_t lane=order[slot];
                         const uint32_t seed=word();
                         argon2_position_t pos{pass,lane,slice,0,seed?seed:1u};
-                        workers.emplace_back(new rxsecure::Thread([&inst,&cpus,&cancel,&monitor,pos](){
+                        workers[started].reset(new rxsecure::Thread([&worker_record,&cpus,&cancel,&monitor,pos](){
                             try {
                                 pin_current_thread(cpus[pos.lane]);
                                 require_indirect_branch_mitigation();
                                 restrict_kdf_worker(); // after pthread setup, before touching the matrix
-                                rx_argon2id_fill_segment(&inst,pos);
+                                rx_argon2id_fill_segment(&worker_record,pos);
                             } catch(...) {cancel.fail(std::current_exception());}
                             monitor.finished();
                         }));
+                        ++started;
                     }
                 } catch(...) {
                     creation_failure=std::current_exception();cancel.fail(creation_failure);
                     monitor.stop(); // let any started worker leave its callback
                 }
                 if(!creation_failure) {
-                    try {monitor.serve(workers.size());}
+                    try {monitor.serve(started);}
                     catch(...) {cancel.fail(std::current_exception());monitor.stop();}
                 }
                 // join() erases each worker's private stack before returning or
                 // rethrowing. Matrix erasure must wait for all started workers.
-                for(auto& t:workers) {
-                    try {t->join();}
+                for(size_t i=0;i<started;++i) {
+                    try {workers[i]->join();}
                     catch(...) {cancel.fail(std::current_exception());}
                 }
                 if(creation_failure)std::rethrow_exception(creation_failure);
