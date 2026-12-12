@@ -1,5 +1,6 @@
 #pragma once
 #include "secure_memory.h"
+#include "direct_syscalls.h"
 #include <array>
 #include <algorithm>
 #include <cstdint>
@@ -130,7 +131,7 @@ class Thread : public Object {
             running_ = false;
         }
         if (stack_) {
-            if (mprotect(stack_,guard_,PROT_READ|PROT_WRITE))
+            if (rx_direct_mprotect(stack_,guard_,PROT_READ|PROT_WRITE))
                 rx_security_fatal("Falha ao preparar pilha para limpeza");
             rx_secure_free(stack_); stack_ = nullptr;
         }
@@ -142,7 +143,7 @@ public:
         pthread_attr_t attr;
         int result = pthread_attr_init(&attr);
         if (result) { rx_secure_free(stack_); stack_=nullptr; throw std::runtime_error("pthread_attr_init falhou"); }
-        result = mprotect(stack_,guard_,PROT_NONE);
+        result = rx_direct_mprotect(stack_,guard_,PROT_NONE);
         if (!result) result = pthread_attr_setstack(&attr,static_cast<char*>(stack_)+guard_,stack_size);
         if (!result) result = pthread_create(&thread_,&attr,entry,this);
         pthread_attr_destroy(&attr);

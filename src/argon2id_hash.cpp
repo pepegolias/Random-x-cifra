@@ -6,6 +6,8 @@
 #include "split_crypto.hpp"
 #include "memory_pool.hpp"
 #include "dma_watch.hpp"
+#include "kdf_seccomp.hpp"
+#include <condition_variable>
 #include <cstring>
 #include <exception>
 #include <limits>
@@ -18,7 +20,17 @@ extern "C" void rx_argon2id_fill_segment(const argon2_instance_t*,argon2_positio
 extern "C" void rx_argon2id_after_slice(const argon2_instance_t*,unsigned,unsigned);
 extern "C" void rxa2_fill_first_blocks(uint8_t*,const argon2_instance_t*);
 namespace rxargon {
-namespace { thread_local const BoundContext* bound=nullptr; }
+namespace {
+thread_local const BoundContext* bound=nullptr;
+thread_local const std::atomic<bool>* interruption=nullptr;
+void check_interruption() {
+    if(interruption&&interruption->load(std::memory_order_relaxed))
+        throw std::runtime_error("Argon2id interrompido");
+}
+}
+InterruptionScope::InterruptionScope(const std::atomic<bool>& flag) noexcept
+    :previous_(interruption){interruption=&flag;}
+InterruptionScope::~InterruptionScope(){interruption=previous_;}
 BoundContext::BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p,uint32_t cache_p)
     :pepper(p),header(h),header_size(n),lanes(main_p),cache_lanes(cache_p){
     if(bound||p.size()!=32||!h||!n||n>UINT32_MAX||lanes<1||lanes>64||cache_lanes!=lanes)throw std::invalid_argument("Contexto de seguranca invalido");
@@ -72,7 +84,9 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             if(failure_)return 1;
             try {
+                check_interruption();
                 if(local_)local_->check();else operation_->check_dma();
+                check_interruption();
             } catch(...) {failure_=std::current_exception();}
             return failure_?1:0;
         } catch(...) {rx_security_fatal("Falha de sincronizacao da interrupcao Argon2id");}
@@ -87,8 +101,48 @@ public:
         {std::lock_guard<std::mutex> lock(mutex_);error=failure_;}
         if(error)std::rethrow_exception(error);
     }
-    static int callback(void* self) noexcept {
-        return static_cast<FillCancellation*>(self)->check();
+};
+// Worker callbacks request an actual check and wait for its result. Only
+// the coordinator accesses the DMA monitor (including sysfs and netlink).
+class SliceMonitor {
+    std::mutex mutex_;
+    std::condition_variable wake_coordinator_, wake_workers_;
+    FillCancellation& cancel_;
+    size_t generation_=0,finished_=0;
+    bool request_=false,stopped_=false;
+public:
+    explicit SliceMonitor(FillCancellation& cancel):cancel_(cancel){}
+    static int callback(void* p) noexcept {
+        auto& self=*static_cast<SliceMonitor*>(p);
+        try {
+            std::unique_lock<std::mutex> lock(self.mutex_);
+            if(self.stopped_)return 1;
+            const size_t before=self.generation_;
+            self.request_=true;
+            self.wake_coordinator_.notify_one();
+            self.wake_workers_.wait(lock,[&](){return self.stopped_||self.generation_!=before;});
+            return self.stopped_?1:0;
+        } catch(...) {rx_security_fatal("Falha de sincronizacao da thread Argon2id");}
+        return 1;
+    }
+    void finished() noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++finished_;wake_coordinator_.notify_one();
+    }
+    void stop() noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopped_=true;wake_workers_.notify_all();
+    }
+    void serve(size_t started) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while(finished_<started) {
+            wake_coordinator_.wait(lock,[&](){return request_||finished_==started;});
+            if(!request_)continue;
+            request_=false;
+            if(cancel_.check())stopped_=true;
+            ++generation_;
+            wake_workers_.notify_all();
+        }
     }
 };
 class FillCallbackScope {
@@ -96,9 +150,9 @@ class FillCallbackScope {
     int (*previous_)(void*);
     void* context_;
 public:
-    FillCallbackScope(argon2_instance_t& inst,FillCancellation& cancel)
+    FillCallbackScope(argon2_instance_t& inst,SliceMonitor& monitor)
         :inst_(inst),previous_(inst.cancel_check),context_(inst.cancel_context) {
-        inst_.cancel_check=FillCancellation::callback;inst_.cancel_context=&cancel;
+        inst_.cancel_check=SliceMonitor::callback;inst_.cancel_context=&monitor;
     }
     ~FillCallbackScope(){inst_.cancel_check=previous_;inst_.cancel_context=context_;}
 };
@@ -116,25 +170,35 @@ void fill_parallel(argon2_instance_t& inst){
         Operation* operation=Operation::current();
         if(!operation)local_monitor.reset(new rxplatform::DmaWatch());
         FillCancellation cancel(operation,local_monitor.get());
-        FillCallbackScope callbacks(inst,cancel);
         cancel.check();cancel.rethrow();
         const auto cpus=physical_cpus(lanes);
         for(uint32_t pass=0;pass<passes;++pass) {
             for(uint8_t slice=0;slice<4;++slice) {
                 cancel.check();cancel.rethrow();
+                SliceMonitor monitor(cancel);
+                FillCallbackScope callbacks(inst,monitor);
                 std::vector<std::unique_ptr<rxsecure::Thread>> workers;
                 workers.reserve(lanes);
                 std::exception_ptr creation_failure;
                 try {
                     for(uint32_t lane=0;lane<lanes;++lane) {
                         argon2_position_t pos{pass,lane,slice,0};
-                        workers.emplace_back(new rxsecure::Thread([&inst,&cpus,&cancel,pos](){
-                            try {pin_current_thread(cpus[pos.lane]);rx_argon2id_fill_segment(&inst,pos);}
-                            catch(...) {cancel.fail(std::current_exception());throw;}
+                        workers.emplace_back(new rxsecure::Thread([&inst,&cpus,&cancel,&monitor,pos](){
+                            try {
+                                pin_current_thread(cpus[pos.lane]);
+                                restrict_kdf_worker(); // after pthread setup, before touching the matrix
+                                rx_argon2id_fill_segment(&inst,pos);
+                            } catch(...) {cancel.fail(std::current_exception());}
+                            monitor.finished();
                         }));
                     }
                 } catch(...) {
                     creation_failure=std::current_exception();cancel.fail(creation_failure);
+                    monitor.stop(); // let any started worker leave its callback
+                }
+                if(!creation_failure) {
+                    try {monitor.serve(workers.size());}
+                    catch(...) {cancel.fail(std::current_exception());monitor.stop();}
                 }
                 // join() erases each worker's private stack before returning or
                 // rethrowing. Matrix erasure must wait for all started workers.
@@ -166,6 +230,7 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
         lanes<1 || lanes>64 || memory<65536 || memory>MEMORY_KIB || passes<4 ||
         (bound && (memory!=MEMORY_KIB||passes!=PASSES||lanes!=bound->lanes||ad_size)))
         throw std::invalid_argument("Parametros Argon2id invalidos");
+    check_interruption();
     rxsecure::require();
     if(rx_secure_protect(const_cast<uint8_t*>(key),key_size)||
        rx_secure_protect(const_cast<uint8_t*>(salt),salt_size)||
@@ -205,8 +270,10 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
     for(size_t i=0;i<128;++i) store64(bytes+8*i,last.v[i]);
     Operation::check_current_dma();
     try {
+        check_interruption();
         blake2b_long(out,out_size,bytes,sizeof(bytes));
         Operation::check_current_dma();
+        check_interruption();
     } catch(...) {
         rx_secure_wipe(out,out_size);
         throw;

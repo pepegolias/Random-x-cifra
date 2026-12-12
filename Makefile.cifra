@@ -264,7 +264,7 @@ dma-vm-api-guard-test: $(BUILD)/dma-vm-api-guard-tests
 # Actual journals/locks; memory, observer and keyctl substitutions are fixture-only.
 $(BUILD)/iv-journal-dma-tests: tests/cifra/iv_journal_dma.cpp cifra/iv_journal.hpp cifra/cifra.cpp src/split_consume.S
 	@mkdir -p $(BUILD)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/cifra/iv_journal_dma.cpp cifra/cifra.cpp src/split_consume.S $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=flock -Wl,--wrap=nanosleep -Wl,--wrap=pread -Wl,--wrap=pwrite -Wl,--wrap=fsync -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/cifra/iv_journal_dma.cpp cifra/cifra.cpp src/split_consume.S $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=flock -Wl,--wrap=nanosleep -Wl,--wrap=pread -Wl,--wrap=pwrite -Wl,--wrap=fsync -lcrypto -o $@
 $(BUILD)/security-lock-dma-tests: tests/cifra/security_lock_dma.cpp cifra/security.cpp cifra/security.hpp src/dma_watch.hpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/cifra/security_lock_dma.cpp $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=open -Wl,--wrap=flock -Wl,--wrap=nanosleep -Wl,--wrap=syscall -o $@
@@ -319,3 +319,39 @@ signed-seed-test: $(BUILD)/signed-seed-tests
 .PHONY: signed-seed-host-test
 signed-seed-host-test: $(BUILD)/signed-seed-tests
 	python3 tests/cifra/signed_seed_host.py $(BUILD)/signed-seed-tests
+
+$(BUILD)/volatile-output-tests: $(BUILD)/tests/cifra/volatile_output.o
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=fstatfs -o $@
+.PHONY: volatile-output-test
+volatile-output-test: $(BUILD)/volatile-output-tests
+	$(BUILD)/volatile-output-tests
+-include $(BUILD)/tests/cifra/volatile_output.d
+
+$(BUILD)/transient-cleanup-tests: $(BUILD)/tests/cifra/transient_cleanup.o
+	$(CXX) $^ $(LDFLAGS) $(foreach w,pwrite fdatasync getrandom,-Wl,--wrap=$(w)) -o $@
+.PHONY: transient-cleanup-test
+transient-cleanup-test: $(BUILD)/transient-cleanup-tests
+	$(BUILD)/transient-cleanup-tests
+-include $(BUILD)/tests/cifra/transient_cleanup.d
+
+# Kernel-enforced worker filter with disposable test children. The worker
+# cancellation fixture uses the real filter with substituted platform inputs.
+$(BUILD)/kdf-seccomp-tests: $(BUILD)/tests/cifra/kdf_seccomp.o $(BUILD)/src/direct_syscall_raw.o
+	$(CXX) $^ $(LDFLAGS) -o $@
+KDF_CANCEL_WRAPS = _ZN7rxargon9Operation7currentEv _ZN7rxargon9Operation9check_dmaEv _ZN7rxargon13physical_cpusEj _ZN7rxargon18pin_current_threadEi rx_argon2id_fill_segment rx_argon2id_after_slice rx_direct_mlock rx_direct_mlockall pthread_create pthread_join rx_secure_wipe rx_direct_syscall6
+$(BUILD)/kdf-worker-cancel-tests: $(BUILD)/tests/cifra/dma_worker_cancel.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) $(foreach w,$(KDF_CANCEL_WRAPS),-Wl,--wrap=$(w)) -o $@
+# Independent scalar comparison with actual block computation, real seccomp
+# and locked memory; host DMA and physical CPU inventory are test fixtures.
+$(BUILD)/kdf-seccomp-oracle-tests: $(BUILD)/tests/cifra/parallel_fill.o $(BUILD)/tests/cifra/argon2id_scalar_reference.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/tests/cifra/kdf_topology_fixture.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=_ZN7rxargon13physical_cpusEj -o $@
+.PHONY: kdf-seccomp-test
+kdf-seccomp-test: $(BUILD)/kdf-seccomp-tests $(BUILD)/kdf-worker-cancel-tests $(BUILD)/kdf-seccomp-oracle-tests
+	$(BUILD)/kdf-seccomp-tests
+	$(BUILD)/kdf-worker-cancel-tests
+	$(BUILD)/kdf-seccomp-oracle-tests
+-include $(BUILD)/tests/cifra/kdf_seccomp.d $(BUILD)/tests/cifra/dma_worker_cancel.d $(BUILD)/tests/cifra/kdf_topology_fixture.d $(BUILD)/tests/cifra/parallel_fill.d
+
+.PHONY: selinux-sigstop-test
+selinux-sigstop-test:
+	python3 tests/cifra/selinux_sigstop.py

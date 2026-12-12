@@ -1,10 +1,13 @@
 #include "cifra.hpp"
+#include "argon2id_hash.hpp"
+#include <atomic>
 #include "iv_journal.hpp"
 #include "remote_random.hpp"
 #include "salt.hpp"
 #include "memory_pool.hpp"
 #include "dma_watch.hpp"
 #include "pending_file.hpp"
+#include "volatile_output.hpp"
 #include <memory>
 #include <functional>
 #include <algorithm>
@@ -24,8 +27,9 @@
 #include <unistd.h>
 
 namespace {
-volatile std::sig_atomic_t stopped=0;
-void interrupt(int){stopped=1;}
+static_assert(ATOMIC_BOOL_LOCK_FREE==2,"CLI cancellation needs a signal-safe atomic flag");
+std::atomic<bool> stopped{false};
+void interrupt(int) noexcept {stopped.store(true,std::memory_order_relaxed);}
 struct FD {
     int value;
     explicit FD(int fd):value(fd){if(fd<0)throw std::runtime_error(std::strerror(errno));}
@@ -72,8 +76,10 @@ void ensure_new(const std::string& path){
     if(errno!=ENOENT)throw std::runtime_error("Nao foi possivel verificar o caminho de saida");
 }
 using cifra::output::PendingFile;
-void write_new(const std::string& path,const uint8_t* data,size_t size,const Check& check={}){
-    PendingFile file(path,data,size,check);file.publish();file.retain();
+using cifra::output::VolatileDestination;
+using cifra::output::VolatilePendingFile;
+void write_volatile(const VolatileDestination& out,const uint8_t* data,size_t size,const Check& check={}) {
+    VolatilePendingFile file(out,data,size,check);file.publish();file.retain();
 }
 struct Args {
     std::map<std::string,std::string> values;
@@ -81,7 +87,7 @@ struct Args {
     Args(int argc,char** argv){
         for(int i=2;i<argc;++i){std::string a=argv[i];
             if(a=="--portable"){if(portable)throw std::invalid_argument("Opcao duplicada");portable=true;continue;}
-            if(a.size()<3||a.substr(0,2)!="--"||i+1==argc||values.count(a))throw std::invalid_argument("Opcao invalida ou sem valor: "+a);
+            if(a.size()<3||a.substr(0,2)!="--"||i+1==argc||values.count(a))throw std::invalid_argument("Opcao invalida, duplicada ou sem valor");
             values[a]=argv[++i];
         }
     }
@@ -89,7 +95,7 @@ struct Args {
     const std::string& get(const char* k)const{auto i=values.find(k);if(i==values.end())throw std::invalid_argument(std::string("Falta ")+k);return i->second;}
     void allow(std::initializer_list<const char*> names,bool use_portable=true)const{
         std::set<std::string> accepted;for(auto s:names)accepted.insert(s);
-        for(auto& p:values)if(!accepted.count(p.first))throw std::invalid_argument("Opcao desconhecida: "+p.first);
+        for(auto& p:values)if(!accepted.count(p.first))throw std::invalid_argument("Opcao desconhecida");
         if(portable&&!use_portable)throw std::invalid_argument("--portable nao se aplica a este comando");
     }
 };
@@ -161,6 +167,7 @@ void help(){std::cout<<R"(RandomX-Cifra review38-policy-fork-20261126 (base 15.1
   ivgen --out iv-central-dia.bin
   iv-derive --central-iv iv-central-dia.bin --day YYYY-MM-DD
             --group ID --user ID --out usuario.iv
+  iv-journal-migrate --in legado.ivlog --out novo.ivlog
   seal --in original --out segredo.rxc --key chave.bin --target-out segredo.target
        --iv-user usuario.iv --iv-state contadores.ivlog
        [--salt salt.bin] [--block bloco.bin] [--portable]
@@ -197,6 +204,8 @@ API: https://csprng.xyz/v1/api?length=N&format=base64 (length, nao legth).
 HTTPS e JSON/Base64 sao verificados; erros interrompem, sem fallback local.
 O provedor conhece o complemento que fornece; ele nao substitui o segredo escolhido.
 Geracao requer rede; unlock, arvore e cifra sao locais. Data e IDs sao manuais.
+Saidas em claro (chaves, sais, IVs, target e dados recuperados) exigem ramfs.
+Ciphertext, politica assinada, chave publica e diario de IV mantem seus caminhos.
 Mascaras de RAM, desafio e limpeza continuam usando o CSPRNG local do kernel.
 Pepper obrigatorio de 32 bytes e autoridade/epoca minima ficam no keyring do
 kernel por UID, nunca em variavel de ambiente ou no .rxc. security-init recebe
@@ -219,12 +228,16 @@ O IV efetivo e o contexto publico ficam no .rxc; a raiz diaria nao e gravada nel
 Pool: um bucket de 1 GiB, orcamento de 2 GiB, teto de 70%, fila de ate 60s.
 Uma operacao pesada por UID. Requer cgroup v2 visivel. Nao garante ausencia de OOM.
 RXCIFR01/02/03/04/05/06/07/08/09/10 requerem a versao correspondente para recuperacao.
-Fichas e diarios anteriores sao incompativeis: crie nova raiz de 1024 bytes, ficha e diario.
+Diarios RXIVLG11: pare todos os gravadores e use iv-journal-migrate --in LEGADO --out NOVO.
+Em seguida use so o NOVO em --iv-state e nunca reinicie o diario com a mesma ficha.
 Exit codes: 0=sucesso, 1=erro, 2=autenticacao invalida, 74=falha fatal de protecao/limpeza, 130=interrompido.
 )";}
 }
 static int run_main(int argc,char** argv){
-    std::signal(SIGINT,interrupt);std::signal(SIGTERM,interrupt);
+    if(std::signal(SIGINT,interrupt)==SIG_ERR||std::signal(SIGTERM,interrupt)==SIG_ERR){
+        std::cerr<<"Erro: nao foi possivel instalar cancelamento cooperativo\n";return 1;
+    }
+    rxargon::InterruptionScope cancel_argon2(stopped);
     try{
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
@@ -244,13 +257,14 @@ static int run_main(int argc,char** argv){
             args.allow({"--secret-out","--public-out"},false);
             const auto& secret=args.get("--secret-out");const auto& pub=args.get("--public-out");
             if(secret==pub)throw std::invalid_argument("Use saidas separadas");
-            ensure_new(secret);ensure_new(pub);
+            VolatileDestination secret_destination(secret);ensure_new(pub);
             rxplatform::DmaWatch output_watch;
             auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             auto keys=cifra::authority_generate();
             output_check();
-            PendingFile s(secret,keys.secret.data(),keys.secret.size(),output_check),p(pub,keys.pub.data(),keys.pub.size(),output_check);
+            VolatilePendingFile s(secret_destination,keys.secret.data(),keys.secret.size(),output_check);
+            PendingFile p(pub,keys.pub.data(),keys.pub.size(),output_check);
             s.publish();p.publish();s.retain();p.retain();
             std::cout<<"Autoridade criada. Mantenha a chave de assinatura fora do host de dados.\n";return 0;
         }
@@ -285,39 +299,39 @@ static int run_main(int argc,char** argv){
             output_check();cifra::advance_policy(policy);std::cout<<"Piso de epoca avancado para "<<policy.epoch<<". Arquivos abaixo deste piso nao serao abertos.\n";return 0;
         }
         if(command=="keygen"){
-            args.allow({"--in","--out"},false);ensure_new(args.get("--out"));
+            args.allow({"--in","--out"},false);VolatileDestination volatile_destination(args.get("--out"));
             rxplatform::DmaWatch output_watch;
             auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             SecretBytes chosen;chosen.value=read_file(args.get("--in"),1280,output_check);
             if(chosen.value.empty())throw std::invalid_argument("A chave escolhida deve ter de 1 a 1280 bytes");
             cifra::Key key;std::copy(chosen.value.begin(),chosen.value.end(),key.begin());
-            cifra::remote::fill(key.data()+chosen.value.size(),key.size()-chosen.value.size(),&stopped,output_check);
+            cifra::remote::fill(key.data()+chosen.value.size(),key.size()-chosen.value.size(),nullptr,output_check);
             if(stopped)return 130;
-            output_check();write_new(args.get("--out"),key.data(),key.size(),output_check);std::cout<<"Chave de 1280 bytes criada: entrada preservada + complemento aleatorio da API. Guarde este .bin completo.\n";return 0;
+            output_check();write_volatile(volatile_destination,key.data(),key.size(),output_check);std::cout<<"Chave de 1280 bytes criada: entrada preservada + complemento aleatorio da API. Guarde este .bin completo.\n";return 0;
         }
         if(command=="ivgen"){
-            args.allow({"--out"},false);ensure_new(args.get("--out"));
+            args.allow({"--out"},false);VolatileDestination volatile_destination(args.get("--out"));
             rxplatform::DmaWatch output_watch;
             auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
-            cifra::IV iv{};cifra::remote::fill(iv.data(),iv.size(),&stopped,output_check);
+            cifra::IV iv{};cifra::remote::fill(iv.data(),iv.size(),nullptr,output_check);
             if(stopped)return 130;
-            output_check();write_new(args.get("--out"),iv.data(),iv.size(),output_check);std::cout<<"IV central de 1024 bytes criado; selecione-o ao derivar os IVs do dia.\n";return 0;
+            output_check();write_volatile(volatile_destination,iv.data(),iv.size(),output_check);std::cout<<"IV central de 1024 bytes criado; selecione-o ao derivar os IVs do dia.\n";return 0;
         }
         if(command=="saltgen"){
-            args.allow({"--out"},false);ensure_new(args.get("--out"));
+            args.allow({"--out"},false);VolatileDestination volatile_destination(args.get("--out"));
             rxplatform::DmaWatch output_watch;
             auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
-            cifra::Salt salt{};cifra::remote::fill(salt.data(),salt.size(),&stopped,output_check);
+            cifra::Salt salt{};cifra::remote::fill(salt.data(),salt.size(),nullptr,output_check);
             if(stopped)return 130;
             output_check();salt=cifra::hybrid_salt(salt,0,0,0,0,true);
-            output_check();write_new(args.get("--out"),salt.data(),salt.size(),output_check);std::cout<<"Seed de salt de 1280 bytes: API + CSPRNG local + BLAKE2b; use um salt novo por arquivo.\n";return 0;
+            output_check();write_volatile(volatile_destination,salt.data(),salt.size(),output_check);std::cout<<"Seed de salt de 1280 bytes: API + CSPRNG local + BLAKE2b; use um salt novo por arquivo.\n";return 0;
         }
         if(command=="iv-derive"){
             args.allow({"--central-iv","--day","--group","--user","--out"},false);
-            ensure_new(args.get("--out"));
+            VolatileDestination volatile_destination(args.get("--out"));
             rxplatform::DmaWatch output_watch;
             auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
@@ -327,8 +341,15 @@ static int run_main(int argc,char** argv){
             std::cerr<<"Derivando a arvore diaria: central -> grupo -> usuario...\n";
             auto assignment=cifra::derive_user_iv(central,day,group,user);
             if(stopped)return 130;
-            auto data=assignment.serialize();output_check();write_new(args.get("--out"),data.data(),data.size(),output_check);
-            std::cout<<"Ficha individual criada para "<<args.get("--day")<<", grupo "<<group<<", usuario "<<user<<".\n";return 0;
+            auto data=assignment.serialize();output_check();write_volatile(volatile_destination,data.data(),data.size(),output_check);
+            std::cout<<"Ficha individual de IV criada.\n";return 0;
+        }
+        if(command=="iv-journal-migrate"){
+            args.allow({"--in","--out"},false);
+            rxplatform::DmaWatch output_watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            cifra::migrate_iv_journal(args.get("--in"),args.get("--out"),check);
+            std::cout<<"Diario migrado; preserve o legado fora de uso.\n";return 0;
         }
         if(command=="seal"){
             args.allow({"--in","--out","--key","--target-out","--iv-user","--iv-state","--salt","--block"});
@@ -339,7 +360,7 @@ static int run_main(int argc,char** argv){
                 if(state_path==args.get(name))throw std::invalid_argument("O estado dos IVs precisa de um caminho separado");
             for(const auto* name:{"--salt","--block"})
                 if(args.has(name)&&state_path==args.get(name))throw std::invalid_argument("O estado dos IVs precisa de um caminho separado");
-            ensure_new(output);ensure_new(target_path);
+            ensure_new(output);VolatileDestination target_destination(target_path);
             rxplatform::DmaWatch output_watch;
             auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
@@ -347,19 +368,19 @@ static int run_main(int argc,char** argv){
             auto assignment=cifra::IvAssignment::parse(read_file(args.get("--iv-user"),cifra::IV_ASSIGNMENT_SIZE,output_check));
             cifra::Envelope e;Secrets s;read_secret(args.get("--key"),s.key,"A chave",output_check);
             if(args.has("--salt"))read_secret(args.get("--salt"),e.salt,"O salt",output_check);
-            else cifra::remote::fill(e.salt.data(),e.salt.size(),&stopped,output_check);
+            else cifra::remote::fill(e.salt.data(),e.salt.size(),nullptr,output_check);
             if(args.has("--block")){SecretBytes b;b.value=read_file(args.get("--block"),cifra::MAX_PLAIN,output_check);e.challenge=cifra::hash("RXC/CHALLENGE/v15",b.value.data(),b.value.size());}
             else random_bytes(e.challenge.data(),e.challenge.size());
             SecretBytes plain;plain.value=read_file(args.get("--in"),cifra::MAX_PLAIN,output_check);
             if(stopped)return 130;
             output_check();
             uint32_t sequence=cifra::reserve_sequence(state_path,assignment,output_check);
-            std::cerr<<"IV reservado (contador "<<sequence<<") -> chave + salt -> BLAKE2b/H' -> XOR -> RandomX -> target -> CTR...\n";
+            std::cerr<<"IV reservado. Cifrando arquivo...\n";
             e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,args.portable);
             if(stopped)return 130;
             output_check();
             auto encoded=e.serialize();
-            PendingFile target_file(target_path,s.target.data(),s.target.size(),output_check);
+            VolatilePendingFile target_file(target_destination,s.target.data(),s.target.size(),output_check);
             PendingFile cipher_file(output,encoded.data(),encoded.size(),output_check);
             if(stopped)return 130;
             target_file.publish();cipher_file.publish();target_file.retain();cipher_file.retain();
@@ -372,8 +393,9 @@ static int run_main(int argc,char** argv){
             auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch->check();};
             if(command=="unlock"){output_watch.reset(new rxplatform::DmaWatch());output_check();}
             Secrets s;
+            std::unique_ptr<VolatileDestination> plain_destination;
             if(command=="unlock"){
-                ensure_new(args.get("--out"));
+                plain_destination.reset(new VolatileDestination(args.get("--out")));
                 read_secret(args.get("--key"),s.key,"A chave",output_check);
                 read_secret(args.get("--target"),s.target,"O target",output_check);
             }
@@ -388,11 +410,13 @@ static int run_main(int argc,char** argv){
             }
             if(stopped)return 130;
             output_check();
-            PendingFile plain_file(args.get("--out"),plain.value.data(),plain.value.size(),output_check);
+            VolatilePendingFile plain_file(*plain_destination,plain.value.data(),plain.value.size(),output_check);
             plain_file.publish();plain_file.retain();
-            std::cout<<"DESCRIPTOGRAFADO: "<<args.get("--out")<<"\n";return 0;
+            std::cout<<"DESCRIPTOGRAFADO em ramfs.\n";return 0;
         }
         throw std::invalid_argument("Comando desconhecido; use --help");
+    }catch(const cifra::output::VolatileOutputError& ex) {
+        std::cerr<<"Erro: "<<ex.what()<<"\n";return stopped?130:1;
     }catch(const std::exception& ex){
         if(argc>1&&std::string(argv[1])=="unlock"){std::cerr<<"Falha de autenticacao\n";return stopped?130:2;}
         std::cerr<<"Erro: "<<ex.what()<<"\n";return stopped?130:1;

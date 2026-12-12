@@ -5,6 +5,7 @@
 #include <openssl/crypto.h>
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <limits>
@@ -80,6 +81,10 @@ rxsecure::Bytes request(size_t count,const volatile std::sig_atomic_t* stopped,c
     if(count<1||count>MAX_BYTES)throw std::invalid_argument("Pedido csprng.xyz fora do limite");
     if(stopped&&*stopped)throw std::runtime_error("Geracao interrompida");
     if(check)check();
+    // libcurl can write TLS session secrets when this variable is set.
+    // Refuse even an empty setting, before loading libcurl or opening a socket.
+    if(std::getenv("SSLKEYLOGFILE")!=nullptr)
+        throw std::runtime_error("HTTPS recusado: remova SSLKEYLOGFILE do ambiente");
     Runtime runtime;Response response(stopped,check);
     {
     // Response must outlive easy_cleanup: libcurl may call transfer callbacks
@@ -93,6 +98,7 @@ rxsecure::Bytes request(size_t count,const volatile std::sig_atomic_t* stopped,c
     handle.set(CURLOPT_PROXY_SSL_VERIFYPEER,1L);handle.set(CURLOPT_PROXY_SSL_VERIFYHOST,2L);
     handle.set(CURLOPT_SSLVERSION,long(CURL_SSLVERSION_TLSv1_2));
     handle.set(CURLOPT_HTTP_VERSION,long(CURL_HTTP_VERSION_1_1));
+    handle.set(CURLOPT_VERBOSE,0L);
     handle.set(CURLOPT_HTTPGET,1L);handle.set(CURLOPT_NETRC,long(CURL_NETRC_IGNORED));
     handle.set(CURLOPT_CONNECTTIMEOUT,10L);handle.set(CURLOPT_TIMEOUT,30L);handle.set(CURLOPT_NOSIGNAL,1L);
     handle.set(CURLOPT_FAILONERROR,1L);handle.set(CURLOPT_MAXFILESIZE_LARGE,curl_off_t(MAX_RESPONSE));
