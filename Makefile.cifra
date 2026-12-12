@@ -22,16 +22,21 @@ $(BUILD)/src/argon2id_fill.o: CFLAGS += -DRX_MASKED_ARGON2
 endif
 CURL_LIBS ?= -lcrypto -ldl
 CPPFLAGS += -Isrc -Icifra -DHAVE_POSIX_MEMALIGN
-CXXFLAGS += $(OPT) -std=c++11 -maes -pthread -fPIC -fstack-protector-strong -fcf-protection=full -fstack-usage
-CFLAGS += $(OPT) -std=c99 -maes -fPIC -D_GNU_SOURCE -fstack-protector-strong -fcf-protection=full -fstack-usage
+POSITION_FLAGS ?= -fPIC
+CXXFLAGS += $(OPT) -std=c++11 -maes -pthread $(POSITION_FLAGS) -fstack-protector-strong -fcf-protection=full -fstack-usage
+CFLAGS += $(OPT) -std=c99 -maes $(POSITION_FLAGS) -D_GNU_SOURCE -fstack-protector-strong -fcf-protection=full -fstack-usage
 LDFLAGS += -pthread -Wl,-z,noexecstack
 ifeq ($(STATIC),1)
 LDFLAGS += -static
 endif
+RETPOLINE_C = $(if $(findstring clang,$(shell $(CC) --version | head -1)),-mretpoline,-mindirect-branch=thunk-inline)
+RETPOLINE_CXX = $(if $(findstring clang,$(shell $(CXX) --version | head -1)),-mretpoline,-mindirect-branch=thunk-inline)
+$(BUILD)/src/argon2id_fill.o $(BUILD)/src/argon2_core.o: CFLAGS += $(RETPOLINE_C) -fcf-protection=none -fcf-protection=branch -fno-jump-tables
+$(BUILD)/src/argon2id_hash.o $(BUILD)/src/cpu_hardening.o: CXXFLAGS += $(RETPOLINE_CXX) -fcf-protection=none -fcf-protection=branch -fno-jump-tables
 RX_CPP = cpu_hardening platform_dma dma_watch aes_hash bytecode_machine cpu dataset dataset_jit_guard soft_aes vm_interpreted allocator assembly_generator_x86 instruction randomx superscalar vm_compiled vm_interpreted_light argon2_generator argon2id_hash memory_pool wide_state split_crypto instructions_portable virtual_machine vm_compiled_light jit_compiler_x86
 RX_C = secure_memory direct_syscalls direct_syscall_raw argon2id_fill argon2_ref argon2_ssse3 argon2_avx2 virtual_memory argon2_core reciprocal blake2/blake2b
 RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/src/jit_compiler_x86_static.o $(BUILD)/src/split_consume.o
-CIFRA_OBJ = $(BUILD)/cifra/cpu_entropy.o $(BUILD)/cifra/cost_verifier.o $(BUILD)/cifra/opaque_volume.o $(BUILD)/cifra/session_ratchet.o $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/instance_entropy.o $(BUILD)/cifra/signed_seed.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
+CIFRA_OBJ = $(BUILD)/cifra/pq_transport.o $(BUILD)/cifra/cpu_entropy.o $(BUILD)/cifra/cost_verifier.o $(BUILD)/cifra/opaque_volume.o $(BUILD)/cifra/session_ratchet.o $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/instance_entropy.o $(BUILD)/cifra/signed_seed.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
 .PHONY: all clean test security-test pepper-input-test offline-test hardening-test partition-test entropy-test network-test
 all: $(BUILD)/randomx-cifra $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 $(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
@@ -61,13 +66,42 @@ $(BUILD)/librandomx.a: $(RX_OBJ)
 $(BUILD)/librandomx-cifra.a: $(CIFRA_OBJ)
 	rm -f $@
 	$(AR) rcs $@ $^
-CLI_OBJ = $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
-$(BUILD)/randomx-cifra: $(CLI_OBJ) $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -o $@
-# A distinct test executable supplies curl/OpenSSL stubs. Production has no
-# endpoint override, canned-response switch, or option to bypass protections.
-$(BUILD)/cifra-entropy-fixture: $(CLI_OBJ) $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) -static -o $@
+CLI_OBJ = $(BUILD)/cifra/power_guard.o $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
+INTEGRITY_OBJ = $(BUILD)/cifra/execution_integrity.o $(BUILD)/cifra/execution_integrity_stamp.o
+INTEGRITY_LD = -Wl,--defsym,__rxc_text_start=ADDR\(.text\),--defsym,__rxc_text_end=ADDR\(.text\)+SIZEOF\(.text\),-z,now,-z,relro
+SEAL_ELF = tools/seal_cifra_elf.py
+.DELETE_ON_ERROR:
+$(BUILD)/randomx-cifra: $(CLI_OBJ) $(INTEGRITY_OBJ) $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a $(SEAL_ELF)
+	$(CXX) $(filter %.o %.a,$^) $(LDFLAGS) $(INTEGRITY_LD) $(CURL_LIBS) -o $@
+	python3 $(SEAL_ELF) $@
+# Set to the static dependency closure of a minimal OpenSSL-backed curl.
+STATIC_CRYPTO_LIBS ?= $(shell pkg-config --static --libs libcrypto)
+STATIC_CURL_LIBS ?= $(shell pkg-config --static --libs libcurl)
+HERMETIC_BUILD ?= build-cifra-hermetic
+HERMETIC_SIGN_KEY ?=
+ifneq ($(strip $(HERMETIC_SIGN_KEY)),)
+HERMETIC_SIGNATURE_FLAG = -DRXC_REQUIRE_BUILD_SIGNATURE
+HERMETIC_SIGN_ARG = --sign-key "$(HERMETIC_SIGN_KEY)"
+endif
+# File name varies by signing mode to prevent reusing an unsigned object.
+HERMETIC_VERIFY = $(BUILD)/cifra/execution_integrity$(if $(HERMETIC_SIGNATURE_FLAG),_signed,_unsigned).o
+$(HERMETIC_VERIFY): cifra/execution_integrity.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(HERMETIC_SIGNATURE_FLAG) -MMD -MP -c $< -o $@
+-include $(HERMETIC_VERIFY:.o=.d) $(INTEGRITY_OBJ:.o=.d)
+.PHONY: FORCE_HERMETIC
+FORCE_HERMETIC:
+.PHONY: hermetic hermetic-bin
+hermetic:
+	$(MAKE) -f Makefile.cifra BUILD=$(HERMETIC_BUILD) STATIC=0 POSITION_FLAGS="-fPIE -fvisibility=hidden -DRXC_HERMETIC_BUILD" hermetic-bin
+hermetic-bin: $(BUILD)/randomx-cifra-hermetic
+$(BUILD)/randomx-cifra-hermetic: $(CLI_OBJ) $(HERMETIC_VERIFY) $(BUILD)/cifra/execution_integrity_stamp.o $(BUILD)/cifra/curl_static.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a $(SEAL_ELF) FORCE_HERMETIC
+	$(CXX) $(filter %.o %.a,$^) $(LDFLAGS) $(INTEGRITY_LD) -static-pie -Wl,--strip-all $(STATIC_CURL_LIBS) -o $@
+	python3 $(SEAL_ELF) --hermetic $(HERMETIC_SIGN_ARG) $@
+# The static HTTPS fixture cannot be selected by the installed CLI.
+$(BUILD)/cifra-entropy-fixture: $(CLI_OBJ) $(INTEGRITY_OBJ) $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a $(SEAL_ELF)
+	$(CXX) $(filter %.o %.a,$^) $(filter-out -static,$(LDFLAGS)) $(INTEGRITY_LD) $(STATIC_CRYPTO_LIBS) -Wl,--wrap=CRYPTO_set_mem_functions -Wl,--wrap=OPENSSL_cleanup -static -o $@
+	python3 $(SEAL_ELF) $@
 $(BUILD)/https-loader-probe: $(BUILD)/tests/cifra/https_loader_probe.o $(BUILD)/cifra/curl_loader.o
 	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) -lcrypto -ldl -o $@
 entropy-test: $(BUILD)/randomx-cifra $(BUILD)/cifra-entropy-fixture $(BUILD)/https-loader-probe
@@ -426,3 +460,30 @@ $(BUILD)/cost-verifier-tests: $(BUILD)/tests/cifra/cost_verifier.o $(BUILD)/libr
 cost-verifier-test: $(BUILD)/cost-verifier-tests
 	$(BUILD)/cost-verifier-tests
 -include $(BUILD)/tests/cifra/cost_verifier.d
+
+$(BUILD)/pq-v16-tests: $(BUILD)/tests/cifra/pq_v16.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m -o $@
+.PHONY: pq-v16-test
+pq-v16-test: $(BUILD)/pq-v16-tests
+	$(BUILD)/pq-v16-tests
+-include $(BUILD)/tests/cifra/pq_v16.d
+
+.PHONY: execution-integrity-test
+execution-integrity-test: $(BUILD)/randomx-cifra
+	python3 tests/cifra/execution_integrity.py $<
+
+$(BUILD)/cifra/execution_integrity_signed_fixture.o: cifra/execution_integrity.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DRXC_REQUIRE_BUILD_SIGNATURE -c $< -o $@
+$(BUILD)/execution-signed-fixture: $(BUILD)/tests/cifra/execution_signed_fixture.o $(BUILD)/cifra/execution_integrity_signed_fixture.o $(BUILD)/cifra/execution_integrity_stamp.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) $(INTEGRITY_LD) -static-pie -Wl,--strip-all $(STATIC_CRYPTO_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: execution-signature-test
+execution-signature-test: $(BUILD)/execution-signed-fixture
+	python3 tests/cifra/execution_integrity.py $< --signed-fixture --sealer $(SEAL_ELF)
+
+$(BUILD)/power-guard-tests: $(BUILD)/tests/cifra/power_guard.o $(BUILD)/cifra/power_guard.o
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=posix_spawn -Wl,--wrap=clock_gettime -o $@
+.PHONY: power-guard-test
+power-guard-test: $(BUILD)/power-guard-tests
+	$(BUILD)/power-guard-tests
+-include $(BUILD)/tests/cifra/power_guard.d

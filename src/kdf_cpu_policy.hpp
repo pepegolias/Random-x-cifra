@@ -40,6 +40,16 @@ inline bool isolated(unsigned cpu,const std::set<unsigned>& online,const std::se
     for(auto sibling:siblings)if(sibling!=cpu&&online.count(sibling))return false;
     return true;
 }
+inline bool branch_history_protected(const std::string& line) {
+    if(line=="Not affected")return true;
+    if(line.compare(0,12,"Mitigation: ")!=0)return false;
+    const auto start=line.find("; BHI: ");
+    if(start==std::string::npos)return false;
+    const auto begin=start+7, end=line.find(';',begin);
+    const auto entry=line.substr(begin,end==std::string::npos?end:end-begin);
+    return entry=="Not affected"||entry=="BHI_DIS_S"||entry=="SW loop"||
+           entry=="SW loop, KVM SW loop"||entry=="SW loop, KVM: SW loop";
+}
 inline bool branch_disabled(long state) {
     return state==PR_SPEC_NOT_AFFECTED||
            (state>0&&!(state&PR_SPEC_ENABLE)&&(state&(PR_SPEC_DISABLE|PR_SPEC_FORCE_DISABLE)));

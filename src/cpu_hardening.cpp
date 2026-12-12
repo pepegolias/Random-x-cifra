@@ -85,11 +85,24 @@ void pin_current_thread(int cpu){
         throw std::runtime_error("Afinidade Argon2id falhou; operacao interrompida");
 }
 void require_indirect_branch_mitigation(){
+    // Use the kernel's scheduler-integrated controls. No direct MSR writes.
+    auto store_get=[](){return rx_direct_syscall6(SYS_prctl,PR_GET_SPECULATION_CTRL,PR_SPEC_STORE_BYPASS,0,0,0,0);};
+    auto store_force=[](){return rx_direct_syscall6(SYS_prctl,PR_SET_SPECULATION_CTRL,
+                                             PR_SPEC_STORE_BYPASS,PR_SPEC_FORCE_DISABLE,0,0,0);};
+    if(!cpupolicy::enforce_branch(store_get,store_force))
+        throw std::runtime_error("Mitigacao SSBD indisponivel");
+
     auto get=[](){return rx_direct_syscall6(SYS_prctl,PR_GET_SPECULATION_CTRL,PR_SPEC_INDIRECT_BRANCH,0,0,0,0);};
     auto force=[](){return rx_direct_syscall6(SYS_prctl,PR_SET_SPECULATION_CTRL,
                                              PR_SPEC_INDIRECT_BRANCH,PR_SPEC_FORCE_DISABLE,0,0,0);};
     if(!cpupolicy::enforce_branch(get,force))
         throw std::runtime_error("Mitigacao do kernel para desvios indiretos indisponivel");
+}
+void require_branch_history_policy(){
+    std::ifstream f("/sys/devices/system/cpu/vulnerabilities/spectre_v2");
+    std::string status;
+    if(!std::getline(f,status)||status.size()>4096||!cpupolicy::branch_history_protected(status))
+        throw std::runtime_error("Kernel nao confirma mitigacao BHI");
 }
 void flush_cache_range(const void* data,size_t size){
     require_hardened_cpu();if(!size)return;
@@ -104,11 +117,12 @@ void flush_cache_range(const void* data,size_t size){
     _mm_mfence();
 }
 }
-extern "C" void rx_argon2id_fill_segment_avx2(const argon2_instance_t*,argon2_position_t);
+extern "C" int rx_argon2id_fill_segment_avx2(const argon2_instance_t*,argon2_position_t);
 extern "C" void rx_argon2id_fill_segment(const argon2_instance_t* instance,argon2_position_t position){
     rxargon::require_hardened_cpu();
     if(!instance||instance->type!=Argon2_id)throw std::invalid_argument("Motor exclusivo Argon2id");
-    rx_argon2id_fill_segment_avx2(instance,position);
+    if(rx_argon2id_fill_segment_avx2(instance,position))
+        throw std::runtime_error("Indice de bloco Argon2id fora dos limites");
 }
 extern "C" void rx_argon2id_after_slice(const argon2_instance_t* instance,unsigned pass,unsigned slice){
     if(pass!=0||slice!=1)return;
