@@ -1,4 +1,70 @@
-# Proposta #28: envelope experimental para WAV
+# Proposta #28: integração WAV
+
+O WAV PCM com permutação de amostras substitui oficialmente a codificação
+aritmética da proposta. O envelope integrado (v2) encapsula o RXCIFR15 sem
+alterar seu formato nem substituir a autenticação interna. O utilitário
+Python v1 permanece somente para ler ou testar o protótipo anterior.
+
+## Uso integrado em Linux
+
+```sh
+make -f Makefile.cifra
+build-cifra/randomx-cifra seal --in original --out audio.wav --key chave.bin \
+  --target-out segredo.target --iv-user usuario.iv --iv-state contadores.ivlog \
+  --cover-wav original.wav
+build-cifra/randomx-cifra unlock --in audio.wav --out recuperado \
+  --key chave.bin --target segredo.target
+```
+
+Use os mesmos arquivos de chave, target e as mesmas condições normais de
+provisionamento do pepper. Não existe chave WAV avulsa no v2. Sem
+`--cover-wav`, `seal` continua a produzir RXCIFR15 normal. `unlock` reconhece
+RIFF pelo conteúdo, não pela extensão; `info` continua reservado ao formato
+RXCIFR15 aberto. O caminho WAV não cria um RXCIFR15 intermediário em disco.
+O WAV original deve ser PCM canônico 16 bits, mono/estéreo, até 64 MiB.
+Capas que não comportam os dados são rejeitadas antes de reservar um IV.
+
+## Especificação do envelope v2
+
+A permutação e a identidade de histogramas por bloco de 512 bytes são as
+mesmas descritas no apêndice. No v2 a ordem dos pares usa HMAC-BLAKE2b-512
+sobre o deslocamento do bloco (LE64), com offset e passo derivados dos
+dois primeiros LE64 e passo ajustado a ser coprimo com o número de pares.
+
+Para a representação normalizada C (cabeçalho WAV intacto, paridade das
+amostras zerada), F = BLAKE2b-256(`RXC/WAV/v2` || C). Primeiro,
+P = HMAC-BLAKE2b-512(K_principal, target). Em seguida, R é a saída de 64
+bytes do motor Argon2id do projeto com P como entrada (com o prehash
+BLAKE2b-512 que o motor já aplica), F como sal, pepper em K nativo e
+`RXC/WAV/v2` em X nativo. O perfil é fixo: 1 GiB, t=4, p=1. Não há
+uma verificação rápida da chave principal introduzida pelo envelope,
+mesmo que target e pepper se tornem conhecidos. O WAV acrescenta uma
+derivação sequencial às operações, sem reduzir os custos do RXCIFR15.
+
+HKDF-Expand (HMAC-BLAKE2b-512, 32 bytes de saída) deriva três chaves
+de R sob os rótulos `RXC/WAV/v2/order`, `RXC/WAV/v2/header` e
+`RXC/WAV/v2/body`. A chave principal não é usada diretamente como
+chave de cifra do WAV. As credenciais e temporários passam pelas
+proteções de memória e pelo alocador OpenSSL do executável.
+
+Um nonce de 12 bytes do gerador do projeto é seguido de tamanho LE32
+cifrado + tag de 16 bytes e de contêiner cifrado + tag de 16 bytes.
+Cabeçalho e corpo usam AES-256-GCM sob chaves distintas. O AAD do
+cabeçalho é o domínio || F; o do corpo acrescenta o tamanho cifrado
+e sua tag. Valida-se o tamanho antes de alocar o corpo e nenhuma
+saída é publicada sem as autenticações externa e interna.
+
+## Validação e limites
+
+`make -f Makefile.cifra wav-test` executa a regressão nativa. A suíte
+usa amostras e credenciais sintéticas e dublês de plataforma somente no
+binário de teste. Não certifica bloqueio real de memória, DMA, TPM,
+nem constância de tempo. O WAV não resiste a edição/transcodificação e
+preservar o histograma alinhado não é garantia contra outras análises.
+O v2 não abre arquivos Python v1; para esses, use o extrator abaixo
+com a chave original do protótipo.
+
+# Apêndice: protótipo Python v1 (legado)
 
 Utilitário opcional, local e separado do executável C++. Empacota somente
 contêineres RXCIFR15 já cifrados. Extrai os mesmos bytes; a autenticação
