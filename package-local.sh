@@ -1,19 +1,40 @@
 #!/bin/sh
-# Assemble already-built local artifacts. No network or repository publication.
+# Assemble existing build outputs. This command neither installs nor publishes.
 set -eu
-package_source=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-package_build=${1:-"$package_source/build-v11"}
-package_release=${2:-"$package_source/../release/RandomX-Cifra-12.0.0-candidate-linux-x86_64"}
-mkdir -p "$package_release/bin" "$package_release/lib" "$package_release/include" "$package_release/licenses" "$package_release/tests" "$package_release/source"
-install -m 0755 "$package_build/randomx-cifra" "$package_release/bin/"
-install -m 0644 "$package_build/librandomx.a" "$package_build/librandomx-cifra.a" "$package_release/lib/"
-install -m 0644 "$package_source/src/randomx.h" "$package_source/src/wide_state.hpp" "$package_source/cifra/cifra.hpp" "$package_source/cifra/security.hpp" "$package_source/src/secure_memory.h" "$package_source/src/secure_memory.hpp" "$package_source/src/split_memory.hpp" "$package_source/src/split_crypto.hpp" "$package_release/include/"
-install -m 0644 "$package_source/LICENSE" "$package_source/LICENSE-CIFRA" "$package_release/licenses/"
-install -m 0644 "$package_source/README-CIFRA.md" "$package_source/protocol.md" "$package_source/equacoes-cifra-v0.13.md" "$package_source/SECURITY-MEMORY.md" "$package_source/VALIDACAO.md" "$package_source/CHANGELOG.md" "$package_source/Dockerfile" "$package_release/"
-install -m 0755 "$package_source/install.sh" "$package_release/"
-for name in security-v11 pool-v11 pepper-input; do
-    install -m 0644 "$package_build/$name.log" "$package_release/tests/"
+src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case $# in 0|1|2) ;; *) echo 'Uso: ./package-local.sh [build-dir] [release-dir]' >&2; exit 2;; esac
+build=${1:-"$src/build-cifra"}
+release=${2:-"$src/../release/RandomX-Cifra-RXCIFR15-v0.17-linux-x86_64"}
+[ ! -e "$release" ] && [ ! -L "$release" ] || { echo "Destino já existe: $release" >&2; exit 1; }
+for f in randomx-cifra librandomx.a librandomx-cifra.a; do
+    [ -f "$build/$f" ] || { echo "Artefato ausente: $build/$f; rode make -f Makefile.cifra all." >&2; exit 1; }
 done
-install -m 0644 "$package_build/build-final.log" "$package_release/tests/"
-tar -C "$package_source" --exclude='./build*' --exclude='./.git*' --exclude='*/__pycache__' --exclude='./cc*.s' --exclude='./cmake*.log' --exclude='./equacoes-cifra-v0.11.md' -cf - . | tar -C "$package_release/source" -xf -
-printf 'Pacote preparado: %s\n' "$package_release"
+docs='README-CIFRA.md README-WAV-28.md protocol.md equacoes-cifra-v0.17.md EQUACOES-WAV-28.md TPM-COUNTER.md SECURITY-MEMORY.md VALIDACAO.md CHANGELOG.md'
+for f in $docs install.sh LICENSE LICENSE-CIFRA sdk-headers.txt; do test -f "$src/$f"; done
+while IFS= read -r h; do test -f "$src/$h"; done < "$src/sdk-headers.txt"
+mkdir -p -- "$(dirname -- "$release")"
+stage=$(mktemp -d -- "$(dirname -- "$release")/.rxc-package.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir -p "$stage/bin" "$stage/lib" "$stage/include" "$stage/licenses" "$stage/source"
+install -m 0755 "$build/randomx-cifra" "$stage/bin/"
+install -m 0644 "$build/librandomx.a" "$build/librandomx-cifra.a" "$stage/lib/"
+while IFS= read -r h; do install -m 0644 "$src/$h" "$stage/include/"; done < "$src/sdk-headers.txt"
+install -m 0644 "$src/LICENSE" "$src/LICENSE-CIFRA" "$stage/licenses/"
+for f in $docs; do install -m 0644 "$src/$f" "$stage/"; done
+install -m 0755 "$src/install.sh" "$stage/"
+# Explicit allowlist: do not silently include local keys, logs, Git or build outputs.
+(cd "$src" && {
+    printf '%s\0' Makefile.cifra CMakeLists.txt sdk-headers.txt LICENSE LICENSE-CIFRA install.sh package-local.sh
+    for f in $docs; do printf '%s\0' "$f"; done
+    for dir in cifra src tests tools doc; do
+        [ -d "$dir" ] || continue
+        find "$dir" -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.S' -o -name '*.s' -o -name '*.asm' -o -name '*.py' -o -name '*.md' -o -name '*.txt' \) ! -path '*/.*' -print0
+    done
+} | tar --null -T - -cf "$stage/source.tar")
+tar -xf "$stage/source.tar" -C "$stage/source"
+rm -- "$stage/source.tar"
+(cd "$stage" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+mv -T -n -- "$stage" "$release"
+[ ! -e "$stage" ] || { echo "Não publiquei o pacote: o destino passou a existir." >&2; exit 1; }
+printf 'Pacote preparado: %s\n' "$release"
