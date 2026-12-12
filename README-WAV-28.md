@@ -26,6 +26,9 @@ Capas que não comportam os dados são rejeitadas antes de reservar um IV.
 
 ## Especificação do envelope v2
 
+Veja a [especificação matemática da #28](EQUACOES-WAV-28.md) para capacidade,
+ordem, recuperação e a prova do invariante dos histogramas.
+
 A permutação e a identidade de histogramas por bloco de 512 bytes são as
 mesmas descritas no apêndice. No v2 a ordem dos pares usa HMAC-BLAKE2b-512
 sobre o deslocamento do bloco (LE64), com offset e passo derivados dos
