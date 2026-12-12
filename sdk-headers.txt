@@ -1,0 +1,12 @@
+src/randomx.h
+src/wide_state.hpp
+src/secure_memory.h
+src/secure_memory.hpp
+src/split_memory.hpp
+src/split_crypto.hpp
+src/argon2id_hash.hpp
+src/argon2_core.h
+src/argon2.h
+src/dma_watch.hpp
+cifra/cifra.hpp
+cifra/security.hpp

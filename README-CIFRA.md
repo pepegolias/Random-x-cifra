@@ -25,3 +25,22 @@ protecoes preservados. Pacotes anteriores preservados; sem migracao automatica.
 Compile em source: make -f Makefile.cifra. Testes TPM de protocolo:
 make -f Makefile.cifra hardware-counter-test. Fontes completas, executavel,
 bibliotecas, equacoes, instalador e relatorios incluidos.
+
+## Compilação, pacote e testes locais
+
+- Compile com make -f Makefile.cifra -j2 all (saída padrão: build-cifra).
+  O empacotamento local é sh package-local.sh [build-dir] [release-dir].
+  Não exige logs externos e não modifica o destino se faltar um artefato.
+- O pacote inclui SDK e equações v0.17. Dentro dele, sh install.sh
+  --prefix /diretorio/absoluto verifica os hashes e não sobrescreve
+  arquivos diferentes.
+- make -f Makefile.cifra release-smoke-test verifica identidade,
+  comportamento fail-closed e as checagens disponíveis no host. O
+  alvo make -f Makefile.cifra test inclui WAV no grupo all; wav-test
+  também pode ser rodado isoladamente.
+- CMake com BUILD_TESTING registra testes no CTest. Os testes que
+  intercalam fixtures via linker só estão disponíveis no build estático.
+- offline-test é o roundtrip de produção para RXCIFR15. Use exclusivamente
+  uma máquina de teste qualificada, com TPM, pepper e política já
+  provisionados; selar reserva uma posição no contador TPM. O alvo
+  não altera proteções nem finge aprovação se o host recusar.

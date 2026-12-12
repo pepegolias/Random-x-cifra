@@ -1,24 +1,49 @@
 #!/bin/sh
 set -eu
-prefix="${HOME}/.local"
-if [ "$#" -gt 0 ]; then
-    if [ "$#" -ne 2 ] || [ "$1" != "--prefix" ] || [ -z "$2" ]; then
-        echo 'Uso: ./install.sh [--prefix /caminho]' >&2
+pkg=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+prefix=${HOME:-}/.local
+case $# in
+  0) [ -n "${HOME:-}" ] || { echo 'Informe --prefix quando HOME estiver ausente.' >&2; exit 2; };;
+  2) [ "$1" = --prefix ] && [ -n "$2" ] || { echo 'Uso: ./install.sh [--prefix /caminho]' >&2; exit 2; }; prefix=$2;;
+  *) echo 'Uso: ./install.sh [--prefix /caminho]' >&2; exit 2;;
+esac
+case "$prefix" in /*) ;; *) echo 'O prefixo deve ser absoluto.' >&2; exit 2;; esac
+case "$(uname -s):$(uname -m)" in Linux:x86_64) ;; *) echo 'Requer Linux x86-64.' >&2; exit 1;; esac
+(cd "$pkg" && sha256sum --quiet -c SHA256SUMS)
+"$pkg/bin/randomx-cifra" --version >/dev/null ||
+    { echo 'Binário incompatível; confira OpenSSL, glibc e a opção de recompilar.' >&2; exit 1; }
+docs='README-CIFRA.md README-WAV-28.md protocol.md equacoes-cifra-v0.17.md EQUACOES-WAV-28.md TPM-COUNTER.md SECURITY-MEMORY.md VALIDACAO.md CHANGELOG.md'
+phase=check
+file() {
+    mode=$1; from=$2; to=$3
+    [ -f "$from" ] && [ -r "$from" ] || { echo "Arquivo ausente: $from" >&2; exit 1; }
+    if [ -e "$to" ] || [ -L "$to" ]; then
+        [ ! -L "$to" ] && [ -f "$to" ] && cmp -s -- "$from" "$to" ||
+            { echo "Não sobrescrevi $to; escolha outro --prefix." >&2; exit 1; }
+        [ "$mode" != 0755 ] || [ -x "$to" ] || { echo "Arquivo existente sem execução: $to" >&2; exit 1; }
+        return
+    fi
+    [ "$phase" = install ] || return 0
+    dir=$(dirname -- "$to")
+    mkdir -p -- "$dir"
+    tmp=$(mktemp -- "$dir/.rxc-install.XXXXXXXX")
+    if ! (install -m "$mode" -- "$from" "$tmp" && ln -T -- "$tmp" "$to"); then
+        rm -f -- "$tmp"
         exit 1
     fi
-    prefix=$2
-fi
-case "$prefix" in /*) ;; *) echo 'O prefixo deve ser um caminho absoluto.' >&2; exit 1 ;; esac
-case "$(uname -s):$(uname -m)" in Linux:x86_64) ;; *) echo 'Este binario requer Linux x86-64.' >&2; exit 1 ;; esac
-package_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-if ! "$package_root/bin/randomx-cifra" --version >/dev/null; then
-    echo 'Dependencias ausentes/incompativeis: use Linux x86-64 com glibc >=2.39, libcurl OpenSSL, libcrypto 3 e libstdc++.' >&2
-    exit 1
-fi
-install -d "$prefix/bin" "$prefix/lib" "$prefix/include" "$prefix/share/doc/randomx-cifra/licenses"
-install -m 0755 "$package_root/bin/randomx-cifra" "$prefix/bin/randomx-cifra"
-install -m 0644 "$package_root/lib/librandomx.a" "$package_root/lib/librandomx-cifra.a" "$prefix/lib/"
-install -m 0644 "$package_root/include/"* "$prefix/include/"
-install -m 0644 "$package_root/README-CIFRA.md" "$package_root/protocol.md" "$package_root/VALIDACAO.md" "$package_root/SECURITY-MEMORY.md" "$package_root/equacoes-cifra-v0.16.md" "$package_root/CHANGELOG.md" "$prefix/share/doc/randomx-cifra/"
-install -m 0644 "$package_root/licenses/"* "$prefix/share/doc/randomx-cifra/licenses/"
+    rm -f -- "$tmp"
+}
+plan() {
+    file 0755 "$pkg/bin/randomx-cifra" "$prefix/bin/randomx-cifra"
+    for f in librandomx.a librandomx-cifra.a; do file 0644 "$pkg/lib/$f" "$prefix/lib/$f"; done
+    while IFS= read -r h; do
+        n=$(basename -- "$h")
+        file 0644 "$pkg/include/$n" "$prefix/include/$n"
+    done < "$pkg/source/sdk-headers.txt"
+    for f in $docs; do file 0644 "$pkg/$f" "$prefix/share/doc/randomx-cifra/$f"; done
+    for f in LICENSE LICENSE-CIFRA; do file 0644 "$pkg/licenses/$f" "$prefix/share/doc/randomx-cifra/licenses/$f"; done
+}
+plan
+phase=install
+plan
 printf 'Instalado: %s/bin/randomx-cifra\n' "$prefix"

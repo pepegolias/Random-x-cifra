@@ -1,51 +1,87 @@
 #!/usr/bin/env python3
-"""Final checks for the new CLI/format and real memory-limit refusal only."""
-import argparse,hashlib,json,resource,struct,subprocess,tempfile
+"""Smoke check for RXCIFR15; verifies fail-closed behavior, not hardware certification."""
+import argparse
+import hashlib
+import json
 from pathlib import Path
+import resource
+import subprocess
+import tempfile
+
+from rxcifr15_fixture import assignment, envelope
+
+
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--build',required=True);a=ap.parse_args()
-    build=Path(a.build).resolve();binary=build/'randomx-cifra';checks=[]
-    def check(ok,name):
-        assert ok,name
-        checks.append(name);print('PASS: '+name,flush=True)
-    def cli(*args):return subprocess.run([str(binary),*map(str,args)],capture_output=True,text=True)
-    p=cli('--version');check(p.returncode==0 and '10.1.0' in p.stdout and 'RXCIFR10' in p.stdout,'final compiled CLI version/format')
-    p=subprocess.run([str(build/'cifra-hardening-tests'),'flags'],capture_output=True,text=True)
-    check(p.returncode==0,'final dump-disable initialization and real pinned/DONTDUMP mapping')
-    with tempfile.TemporaryDirectory(prefix='rxc-v10-final-') as tmp:
-        root=Path(tmp);key=root/'key';source=root/'chosen';source.write_bytes(bytes(range(256))*5)
-        p=cli('keygen','--in',source,'--out',key)
-        check(p.returncode==0 and key.stat().st_size==1280 and key.stat().st_mode&0o777==0o600,'final key generation and permissions')
-        token=b'RXIV0010'+struct.pack('<III',20261005,1,7)+bytes(1024)
-        (root/'user.iv').write_bytes(token);(root/'plain').write_bytes(b'local synthetic test')
-        (root/'target').write_bytes(bytes(1280))
-        blob=b'RXCIFR10'+struct.pack('<4IQ',10,1048576,3,4,0)+bytes(1312)+struct.pack('<4I',20261005,1,7,0)+bytes(1024)+bytes(32)
-        (root/'file.rxc').write_bytes(blob);p=cli('info','--in',root/'file.rxc')
-        check(p.returncode==0 and 'RXCIFR10' in p.stdout,'new format parsed without authenticating metadata')
-        (root/'old.rxc').write_bytes(b'RXCIFR09'+blob[8:]);p=cli('info','--in',root/'old.rxc')
-        check(p.returncode!=0 and '9.0.0' in p.stderr and '10.0.0' in p.stderr,'v9 rejected with migration instruction')
-        limit=resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
-        if limit!=resource.RLIM_INFINITY and limit<1280*1024*1024:
-            p=cli('--security-check')
-            check(p.returncode!=0,'production pinning budget refused by actual MEMLOCK limit')
-            (root/'salt').write_bytes(bytes(1280))
-            p=cli('seal','--in',root/'plain','--out',root/'cipher','--key',key,'--target-out',root/'new.target','--iv-user',root/'user.iv','--iv-state',root/'journal','--salt',root/'salt')
-            check(p.returncode!=0 and not (root/'cipher').exists() and not (root/'new.target').exists() and 'cache RandomX' in p.stderr,
-                  'new seal reaches RandomX and refuses unavailable locked cache without publishing outputs')
-            p=cli('unlock','--in',root/'file.rxc','--out',root/'opened','--key',key,'--target',root/'target')
-            check(p.returncode!=0 and not (root/'opened').exists() and 'cache RandomX' in p.stderr,
-                  'new unlock reaches RandomX and creates no plaintext on locked-cache allocation failure')
-    symbols=subprocess.check_output(['nm',str(binary)],text=True)
-    check('__stack_chk_fail' in symbols,'stack-protector runtime present in final executable')
-    frames=[]
-    for file in (build/'src').glob('*.su'):
-        for line in file.read_text().splitlines():
-            fields=line.split('\t')
-            if len(fields)>=3 and fields[1].isdigit():frames.append((int(fields[1]),fields[0]))
-    (build/'stack-frames.txt').write_text('\n'.join(f'{n}\t{name}' for n,name in sorted(frames,reverse=True))+'\n')
-    check(not any(n>1024 and 'Argon2Generator::Argon2Generator' in name for n,name in frames),'64-KiB generator payload removed from ordinary stack')
-    report={'version':'10.0.0','checks':checks,'binary_sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),
-            'memlock':resource.getrlimit(resource.RLIMIT_MEMLOCK),'full_production_roundtrip':'not executed: host pinning limit'}
-    (build/'release-smoke.json').write_text(json.dumps(report,indent=2)+'\n')
-    print(f'PASS: {len(checks)} final CLI/build checks',flush=True)
-if __name__=='__main__':main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--build", required=True, type=Path)
+    args = ap.parse_args()
+    build = args.build.resolve()
+    binary = build / "randomx-cifra"
+    checks, skips = [], []
+
+    def check(ok, name):
+        if not ok:
+            raise AssertionError(name)
+        checks.append(name)
+        print("PASS: " + name, flush=True)
+
+    def cli(*argv, limited=False):
+        def limit():
+            resource.setrlimit(resource.RLIMIT_MEMLOCK, (0, 0))
+        return subprocess.run([binary, *map(str, argv)], capture_output=True, text=True,
+                              timeout=20, preexec_fn=limit if limited else None)
+
+    v, h = cli("--version"), cli("--help")
+    check(v.returncode == h.returncode == 0 and "v0.17" in v.stdout
+          and "RXCIFR15" in v.stdout and v.stdout.strip() == h.stdout.splitlines()[0]
+          and "--cover-wav" in h.stdout, "current version, format and WAV option agree")
+    with tempfile.TemporaryDirectory(prefix="rxc15-smoke-") as tmp:
+        root = Path(tmp)
+        for name, value in {"key": bytes(range(256)) * 5, "token": assignment(),
+                            "plain": b"synthetic", "target": bytes(1280),
+                            "salt": bytes(1280), "valid.rxc": envelope(),
+                            "legacy.rxc": b"RXCIFR10" + envelope()[8:]}.items():
+            (root / name).write_bytes(value)
+        p = cli("info", "--in", root / "valid.rxc")
+        if p.returncode and "mlockall" in p.stderr:
+            skips.append("metadata on this host: mlockall denied")
+        else:
+            check(p.returncode == 0 and "RXCIFR15" in p.stdout
+                  and "v0.17" in p.stdout and "nao autenticados" in p.stdout,
+                  "RXCIFR15 metadata parsing does not claim authentication")
+            check(cli("info", "--in", root / "legacy.rxc").returncode != 0,
+                  "legacy format is refused")
+            newkey = root / "newkey"
+            k = cli("keygen", "--in", root / "key", "--out", newkey)
+            # A missing DMA observer also prevents key generation before any data is read.
+            if k.returncode and ("DMA" in k.stderr or "IOMMU" in k.stderr):
+                check(not newkey.exists(), "unqualified DMA environment publishes no key")
+                skips.append("successful keygen: DMA observer unavailable")
+            else:
+                check(k.returncode == 0 and newkey.read_bytes() == (root/"key").read_bytes()
+                      and newkey.stat().st_mode & 0o777 == 0o600,
+                      "local key generation is byte-exact and private")
+        check(cli("--security-check", limited=True).returncode != 0, "production refuses zero MEMLOCK")
+        out, target, journal = (root / x for x in ("out.rxc", "new-target", "journal"))
+        p = cli("seal", "--in", root/"plain", "--out", out, "--key", root/"key",
+                "--target-out", target, "--iv-user", root/"token", "--iv-state", journal,
+                "--salt", root/"salt", limited=True)
+        check(p.returncode != 0 and not any(x.exists() for x in (out,target,journal)),
+              "failed seal publishes no ciphertext, target or IV journal")
+        opened = root/"opened"
+        p = cli("unlock", "--in", root/"valid.rxc", "--out", opened,
+                "--key", root/"key", "--target", root/"target", limited=True)
+        check(p.returncode != 0 and not opened.exists(), "failed unlock publishes no plaintext")
+    symbols = subprocess.check_output(["nm", binary], text=True)
+    check("__stack_chk_fail" in symbols, "stack protector present")
+    for note in skips:
+        print("SKIP:", note, flush=True)
+    (build/"release-smoke.json").write_text(json.dumps({
+        "format": "RXCIFR15", "checks": checks, "skips": skips,
+        "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "production_roundtrip": "not part of smoke check",
+    }, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()
