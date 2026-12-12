@@ -11,13 +11,14 @@ permissions:
 
 jobs:
   native:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ format('refs/heads/{0}', github.event.pull_request.head.ref || github.ref_name) }}
       - name: Verify source revision
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -32,6 +33,7 @@ jobs:
         run: |
           if build-cifra/security-v11-tests invalid-group; then exit 1; fi
   cmake:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -41,7 +43,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ format('refs/heads/{0}', github.event.pull_request.head.ref || github.ref_name) }}
       - name: Verify source revision
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
