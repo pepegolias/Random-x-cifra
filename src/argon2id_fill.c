@@ -220,6 +220,7 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
         if (i != starting_index && (i - starting_index) % check_every == 0 &&
             instance->cancel_check && instance->cancel_check(instance->cancel_context))
             goto cleanup;
+        _mm_lfence(); // do not speculate across the block transition
 		/*1.1 Rotating prev_offset if needed */
 		if (curr_offset % instance->lane_length == 1) {
 			prev_offset = curr_offset - 1;
@@ -268,6 +269,7 @@ void rx_argon2id_fill_segment_avx2(const argon2_instance_t *instance,
 					curr_block, 1, &jitter, rng);
 			}
 		}
+        _mm_lfence();
 	}
     if (instance->cancel_check) instance->cancel_check(instance->cancel_context);
 cleanup:

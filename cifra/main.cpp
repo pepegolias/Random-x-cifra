@@ -1,5 +1,7 @@
 #include "cifra.hpp"
 #include "argon2id_hash.hpp"
+#include "cpu_hardening.hpp"
+#include <fstream>
 #include <atomic>
 #include "iv_journal.hpp"
 #include "remote_random.hpp"
@@ -243,6 +245,12 @@ static int run_main(int argc,char** argv){
         std::string command=argv[1];
         if(command=="--version"){std::cout<<"RandomX-Cifra review38-r3-candidate (Intel PMR platform qualification pending) / cifra v0.17 / RXCIFR15 / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
         if(command=="--security-check"){
+            std::ifstream smt("/sys/devices/system/cpu/smt/active");
+            int enabled=-1;
+            if(smt>>enabled&&enabled==1)
+                std::cerr<<"SMT ativo no host; so nucleos com irmas offline sao elegiveis.\n";
+            rxargon::topology_lanes();
+            rxargon::require_indirect_branch_mitigation();
             rxargon::Operation admission;
             struct Region {
                 void* p;

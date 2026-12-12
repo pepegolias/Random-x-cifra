@@ -16,3 +16,6 @@ extern "C" std::vector<int> __wrap__ZN7rxargon13physical_cpusEj(unsigned n) {
     cpus.resize(n,cpus.front());
     return cpus;
 }
+
+// Test-only host-policy substitution; no mask or seccomp bypass.
+extern "C" void __wrap__ZN7rxargon34require_indirect_branch_mitigationEv(){}

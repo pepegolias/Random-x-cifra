@@ -1024,3 +1024,14 @@ perfil experimental nativo aplica as mesmas operações em três
 compartilhamentos, com redução carry-save para os parciais do produto.
 As partes são recompostas só após as duas permutações e o XOR de
 realimentação. A máscara nativa é o perfil padrão.
+
+## Adenda #09 — restrição de execução na CPU
+
+A admissão de `L` faixas requer `L+1` núcleos físicos elegíveis:
+cada CPU selecionada pertence à máscara permitida e está online, e
+nenhuma irmã dessa CPU está online. As `L` faixas mantêm a dependência
+e a agenda de blocos da versão anterior; o núcleo adicional executa
+o monitor coordenador. As barreiras de x86-64 e a política de
+especulação do kernel não entram em H0, G, KDK nem no envelope.
+Falhas de admissão ou mudança observada de topologia recusam a
+operação sem devolver a matriz.
