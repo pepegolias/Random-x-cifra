@@ -1,4 +1,4 @@
-# RandomX-Cifra v0.16: equações da versão 15
+# RandomX-Cifra v0.17: equações da versão 15
 
 Implementação correspondente: **RandomX-Cifra 13.0.0-candidate**.  
 Contêiner: **RXCIFR15**.
@@ -651,7 +651,7 @@ S tem 1280 bytes, mas NÃO é serializado em claro. R é a entrada de 1280 bytes
 
 D = ASCII("RXC/SALT/storage/v1") || 00 ao selar; saltgen usa "RXC/SALT/file/v1".
 C = LE32(data) || LE32(grupo) || LE32(usuario) || LE32(sequencia); saltgen usa zeros.
-S = concatenação, i=0..19, de BLAKE2b-512(D || R || O || C || LE32(i)).
+D || R || O || C é o prefixo de M. A regra vigente completa inclui TPM2 e duas amostras da #39.R3, na adenda abaixo; a derivação só com o prefixo é histórica.
 
 KEK = primeiros 32 bytes de HMAC-BLAKE2b(pepper, ASCII("RXC/SALT-WRAP/KEK/v15")).
 W_s = AES-256-KW(KEK, S), com IV padrão do AES Key Wrap e saída de 1288 bytes.
@@ -688,14 +688,34 @@ Toda entrada password X e pre-digerida: X_h=BLAKE2b-512(X), campo LE32(64)||X_h.
 A implementacao do contador #04 consta na adenda abaixo; sua validacao em hardware permanece pendente. Testes sinteticos nao demonstram imunidade a TMTO, ASICs ou canais laterais. Consulte VALIDACAO.md para separar testes aprovados dos bloqueados.
 
 
-## Adenda #04 — contador TPM2 na candidata 15.1.0 (equacoes v0.17)
+## Salt vigente: contador TPM2 (#04) e amostragem de clocks (#39.R3)
 
-A derivacao anterior do salt e ampliada sem alterar o layout RXCIFR15:
+Composição normativa de `cifra::hybrid_salt` nesta revisão:
 
-M = purpose || 0x00 || remote[1280] || CSPRNG_OS[32]
+```text
+M = ASCII(purpose) || 0x00 || input[1280] || CSPRNG_OS[32]
     || LE32(day) || LE32(group) || LE32(user) || LE32(sequence)
-    || ASCII("RXC/TPM-NV/v1") || 0x00 || TPM_Name[34] || BE64(counter).
-S = concatenacao, para i=0..19, de BLAKE2b-512(M || LE32(i)).
+    || ASCII("RXC/TPM-NV/v1") || 0x00 || TPM_Name[34] || BE64(counter)
+    || ASCII("RXC/SALT/CLOCK-SAMPLES/v1") || 0x00 || C_before[24] || C_after[24]
+S = concat_{i=0}^{19} BLAKE2b-512(M || LE32(i)).
+```
+
+Para um relógio que entrega `(s,n)`, defina
+`enc(s,n) = LE64(s mod 2^64) || LE32(n)`, com `0 ≤ n < 10^9`.
+Cada par é `C = enc(s_coarse,n_coarse) || enc(s_raw,n_raw)` nesta ordem,
+obtido de `CLOCK_REALTIME_COARSE` e `CLOCK_MONOTONIC_RAW`. Segundos RAW
+negativos são rejeitados; segundos civis negativos são codificados módulo
+`2^64`. Não há subtração de tempos nem requisito de monotonicidade entre
+leituras. Retorno não-zero do relógio ou valor fora da faixa aborta.
+
+A ordem observável é `C_before → CSPRNG local → incremento TPM2 →
+C_after → BLAKE2b`. Em `saltgen`, os quatro inteiros de contexto são
+zero; em `seal`, são os da operação. `input` é o material de 1280 bytes
+remoto ou lido de `--salt`. Falha na segunda amostragem, após o
+incremento, não produz salt e não reverte o TPM. Os clocks não
+substituem CSPRNG nem TPM, não medem a criação da VM e não provam
+unicidade entre snapshots. Abrange a #39.R3 presente em `main`, não as
+fontes de seed experimentais de outros ramos.
 
 purpose permanece RXC/SALT/file/v1 ou RXC/SALT/storage/v1. S possui 1280 bytes,
 acima do minimo de 32 bytes da proposta. O counter e o resultado de um
@@ -938,3 +958,23 @@ função PoW por um oráculo de teste que rejeita os primeiros 512 nonces e acei
 verifica destruição dos observadores e limpeza do output de preparação,
 inclusive falha ao criar o observador. É um teste de controle de fluxo com
 valores sintéticos, não uma alteração do hash ou dificuldade na produção.
+
+
+## Adenda #41.R1 — fronteira de syscalls e admissão em main
+
+Esta é uma regra operacional, não uma transformação criptográfica.
+Para resultado bruto `r` da ABI Linux LP64, `src/direct_syscalls.c`
+aplica a seguinte normalização antes de converter para o tipo do chamador:
+
+```text
+retorno(r, errno_antigo) = (-1, -r)           se -4095 ≤ r ≤ -1
+                          (r, errno_antigo) caso contrário.
+```
+
+Para `mmap`, o resultado de falha se torna `MAP_FAILED`; resultados válidos
+preservam os bits do ponteiro. Na entrada da CLI, `SET_NO_NEW_PRIVS(1)=0
+∧ GET_NO_NEW_PRIVS()=1` é condição para prosseguir para o processamento
+de credenciais. Em falha, o programa retorna antes de `seal` ou `unlock`.
+A regra dos wrappers vale para os chamadores migrados, não para toda
+syscall do processo. Esta adenda não afirma que seccomp restritivo dos
+workers ou o isolamento de outros ramos esteja integrado em `main`.
