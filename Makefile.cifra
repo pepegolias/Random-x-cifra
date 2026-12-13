@@ -400,6 +400,13 @@ kdf-seccomp-test: $(BUILD)/kdf-seccomp-tests $(BUILD)/kdf-worker-cancel-tests $(
 	$(BUILD)/kdf-seccomp-oracle-tests
 -include $(BUILD)/tests/cifra/kdf_seccomp.d $(BUILD)/tests/cifra/dma_worker_cancel.d $(BUILD)/tests/cifra/kdf_topology_fixture.d $(BUILD)/tests/cifra/parallel_fill.d
 
+$(BUILD)/trap-guard-tests: tests/cifra/trap_guard.cpp cifra/trap_guard.hpp src/kdf_seccomp.hpp $(BUILD)/src/direct_syscall_raw.o
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/src/direct_syscall_raw.o $(LDFLAGS) -Wl,-z,now -o $@
+.PHONY: trap-guard-test
+trap-guard-test: $(BUILD)/trap-guard-tests
+	$(BUILD)/trap-guard-tests
+
 .PHONY: selinux-sigstop-test
 selinux-sigstop-test:
 	python3 tests/cifra/selinux_sigstop.py
