@@ -24,6 +24,8 @@ using Hash = rxsecure::Array<uint8_t, 32>;
 using IV = Block;
 constexpr uint32_t MEMORY_KIB = 1048576, PASSES = 4, LANES = 4, ROUNDS = 320;
 constexpr size_t HEADER_SIZE = 2560, IV_ASSIGNMENT_SIZE = 1044, MAX_PLAIN = 64 * 1024 * 1024;
+constexpr size_t MAX_PAYLOAD = MAX_PLAIN + 1024;
+constexpr size_t MAX_ENVELOPE = HEADER_SIZE + MAX_PAYLOAD + 48;
 constexpr uint32_t FORMAT_VERSION = 15;
 static_assert(MEMORY_KIB>=65536 && PASSES>=4 && LANES>=1,"Security floor");
 
@@ -88,7 +90,8 @@ IV message_iv(const IvAssignment& assignment, uint32_t sequence);
 Bytes ctr(const Cipher& cipher, const IV& iv, const Bytes& input);
 
 struct Envelope {
-    uint64_t plain_size = 0;
+    uint64_t plain_size = 0; // Stored payload length; padded length when padded=true.
+    bool padded = false;
     Salt salt{};
     // Only the wrapped salt is serialized. salt is transient input to seal.
     rxsecure::Array<uint8_t,1288> salt_box{};
@@ -110,6 +113,7 @@ Bytes work_block(const Envelope& envelope);
 // API callers must allocate a unique sequence for each assignment; the CLI
 // does so in a locked, durable external journal, including failed encryptions.
 // The target is returned separately, only on success; keep it secret.
+// When envelope.padded is true, plain includes the canonical padding trailer.
 // K*, raw RandomX output and M are transient and never serialized.
 Envelope seal(Envelope envelope, const SecretKey& key, const Bytes& plain,
               Target& secret_target, const IvAssignment& assignment,

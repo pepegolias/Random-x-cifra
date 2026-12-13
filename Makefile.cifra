@@ -301,3 +301,11 @@ $(BUILD)/power-guard-tests: $(BUILD)/tests/cifra/power_guard.o $(BUILD)/cifra/po
 	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=clock_gettime -Wl,--wrap=posix_spawn -o $@
 power-guard-test: $(BUILD)/power-guard-tests
 	$(BUILD)/power-guard-tests
+
+.PHONY: padding-test
+$(BUILD)/padding-payload-test: tests/cifra/padding_payload.cpp cifra/padding_payload.hpp
+	mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< -o $@
+padding-test: $(BUILD)/padding-payload-test $(BUILD)/security-v11-tests
+	$(BUILD)/padding-payload-test
+	$(BUILD)/security-v11-tests padding

@@ -978,3 +978,19 @@ de credenciais. Em falha, o programa retorna antes de `seal` ou `unlock`.
 A regra dos wrappers vale para os chamadores migrados, não para toda
 syscall do processo. Esta adenda não afirma que seccomp restritivo dos
 workers ou o isolamento de outros ramos esteja integrado em `main`.
+
+## Extensão autenticada: padding aleatório no CLI
+
+Para comprimento original L em bytes, use
+`N = 1024 × (floor((L+8)/1024)+1)` e `r = N-L-8`, logo
+`1 ≤ r ≤ 1024`. A entrada do CTR passa a ser
+`P || R[0:r] || LE64(L)`, onde R tem 1.024 bytes solicitados por
+HTTPS. O pedido é de tamanho fixo. Não se envia L nem bytes de P.
+
+A palavra de comprimento do cabeçalho é `LE64(2^63 + N)`.
+Quando o bit 63 é zero, permanece a interpretação anterior, `LE64(L)`.
+O cabeçalho entra no contexto autenticado e o trailer só é interpretado
+depois de validar as duas tags e inverter o CTR. O decodificador verifica
+`size_for(L) = N`, limpa os bytes descartados e entrega P. O limite de
+L é 64 MiB. Para L = 32, N = 1.024 e o RXCIFR15 ocupa 3.632 bytes,
+sem o target separado nem o envelope WAV.

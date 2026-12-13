@@ -1,3 +1,4 @@
+#include "padding_payload.hpp"
 #include "cifra.hpp"
 #include "aead.hpp"
 #include "salt.hpp"
@@ -249,7 +250,7 @@ IV message_iv(const IvAssignment& a,uint32_t sequence){
     return out;
 }
 Bytes ctr(const Cipher& cipher,const IV& iv,const Bytes& input){
-    if(input.size()>MAX_PLAIN)throw std::invalid_argument("Limite CTR: 64 MiB");
+    if(input.size()>MAX_PAYLOAD)throw std::invalid_argument("Limite CTR excedido");
     auto lock=cipher.lock_dma();
     cipher.check_dma();
     Bytes output(input.size());Block counter=iv;
@@ -269,7 +270,7 @@ Bytes ctr(const Cipher& cipher,const IV& iv,const Bytes& input){
 Bytes Envelope::base() const {
     Bytes out{'R','X','C','I','F','R','1','5'};
     for(uint32_t n:{FORMAT_VERSION,MEMORY_KIB,PASSES,policy.lanes})put32(out,n);
-    put64(out,plain_size);
+    put64(out,plain_size | (padded?padding::flag:uint64_t{0}));
     append(out,salt_box);append(out,challenge);
     for(uint32_t n:{day,group,user,sequence})put32(out,n);
     append(out,iv);
@@ -285,8 +286,12 @@ Envelope Envelope::parse(const Bytes& data) {
     auto p=data.data();
     if(load32(p+8)!=FORMAT_VERSION || load32(p+12)!=MEMORY_KIB || load32(p+16)!=PASSES || load32(p+20)<1 || load32(p+20)>64)
         throw std::runtime_error("Falha de autenticacao");
-    Envelope e;e.plain_size=load64(p+24);
-    if(e.plain_size>MAX_PLAIN)
+    Envelope e;
+    const uint64_t wire_size=load64(p+24);
+    e.padded=(wire_size&padding::flag)!=0;
+    e.plain_size=wire_size&~padding::flag;
+    if((!e.padded&&e.plain_size>MAX_PLAIN)||
+       (e.padded&&(e.plain_size<padding::block_size||e.plain_size>MAX_PAYLOAD||e.plain_size%padding::block_size)))
         throw std::runtime_error("Falha de autenticacao");
     size_t cipher_size=size_t(e.plain_size);
     if(data.size()!=HEADER_SIZE+cipher_size+48) throw std::runtime_error("Falha de autenticacao");
@@ -326,7 +331,9 @@ static rxsecure::DerivedKeys cipher_keys(const Key& root,const Key& result,const
     return rxsecure::partition_keys(std::move(kdk),block.data(),block.size());
 }
 static void validate_envelope(const Envelope& e){
-    if(e.plain_size>MAX_PLAIN||!valid_day(e.day)||!e.group||!e.user)
+    if((!e.padded&&e.plain_size>MAX_PLAIN)||
+       (e.padded&&(e.plain_size<padding::block_size||e.plain_size>MAX_PAYLOAD||e.plain_size%padding::block_size))||
+       !valid_day(e.day)||!e.group||!e.user)
         throw std::invalid_argument("Falha de autenticacao");
 }
 static Hash authentication(const Envelope& e,const rxsecure::Split& mac_key,const Target& target){
@@ -337,7 +344,8 @@ static Hash authentication(const Envelope& e,const rxsecure::Split& mac_key,cons
 
 Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_target,const IvAssignment& assignment,uint32_t sequence,const Access& access,bool portable){
     if(access.policy().lanes!=rxargon::topology_lanes())throw std::runtime_error("Politica nao corresponde aos nucleos fisicos disponiveis; assine novo perfil");
-    if(plain.size()>MAX_PLAIN)throw std::runtime_error("Limite por arquivo: 64 MiB");
+    if(e.padded)(void)padding::original_size(plain.data(),plain.size(),MAX_PLAIN);
+    else if(plain.size()>MAX_PLAIN)throw std::runtime_error("Limite por arquivo: 64 MiB");
     e.plain_size=plain.size();
     e.day=assignment.day;e.group=assignment.group;e.user=assignment.user;e.sequence=sequence;
     e.iv=message_iv(assignment,sequence);
@@ -363,7 +371,7 @@ Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_
 }
 bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,Bytes& plain,const Access& access,bool portable){
     validate_envelope(e);
-    if(e.plain_size>MAX_PLAIN || e.ciphertext.size()!=e.plain_size)
+    if(e.ciphertext.size()!=e.plain_size)
         throw std::invalid_argument("Falha de autenticacao");
     verify_gate(e,access);
     Salt recovered_salt=unwrap_salt(e.salt_box,access.pepper());
@@ -384,6 +392,13 @@ bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,B
     keys.aead.clear();
     Cipher cipher(keys.dek);keys.dek.clear();BytesGuard recovered_guard;
     recovered_guard.value=ctr(cipher,e.iv,inner);
+    if(e.padded){
+        size_t original;
+        try{original=padding::original_size(recovered_guard.value.data(),recovered_guard.value.size(),MAX_PLAIN);}
+        catch(const std::invalid_argument&){return false;}
+        wipe(recovered_guard.value.data()+original,recovered_guard.value.size()-original);
+        recovered_guard.value.resize(original);
+    }
     admission.check_dma();plain.swap(recovered_guard.value);return true;
 }
 }
