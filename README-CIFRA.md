@@ -44,3 +44,26 @@ bibliotecas, equacoes, instalador e relatorios incluidos.
   uma máquina de teste qualificada, com TPM, pepper e política já
   provisionados; selar reserva uma posição no contador TPM. O alvo
   não altera proteções nem finge aprovação se o host recusar.
+
+### Padding dos arquivos criados por `seal`
+
+O executável pede exatamente 1.024 bytes a `https://csprng.xyz/v1/api`
+pela interface HTTPS que a cifra já usa. Envia só o tamanho fixo do pedido;
+não envia a mensagem, o comprimento original, a chave, o IV ou o salt.
+A resposta passa pela validação HTTPS/JSON/Base64 existente. Falha na
+consulta interrompe antes de reservar o IV ou publicar saídas.
+
+Antes de cifrar, monta **mensagem | padding aleatório | comprimento
+original LE64**. O resultado ocupa um múltiplo de 1.024 bytes e sempre
+inclui pelo menos um byte aleatório. O bit 63 do campo de comprimento
+do cabeçalho marca a extensão; os bits restantes dão apenas o tamanho
+preenchido. Esse cabeçalho e o conteúdo são autenticados. Após a
+autenticação, o novo `unlock` valida e descarta o padding; não consulta
+a API. Arquivos RXCIFR15 antigos continuam legíveis. O executável antigo
+não abre os novos arquivos com o bit de padding. O limite do texto
+original permanece 64 MiB. O WAV, quando usado, carrega o contêiner
+completo e pode precisar de mais capacidade.
+
+Isso não altera o bloco, a função Feistel nem a derivação. O provedor
+pode conhecer os bytes de padding e os metadados de rede do pedido;
+a segurança não depende de esses bytes ficarem secretos.

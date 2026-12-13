@@ -26,7 +26,7 @@ Context context(const rxsecure::Split& key,const Hash& challenge,bool encrypt){
     return ctx;
 }
 void bounds(const Bytes& aad,const Bytes& input){
-    if(aad.size()>INT_MAX||input.size()>MAX_PLAIN)throw std::invalid_argument("Limite AEAD excedido");
+    if(aad.size()>INT_MAX||input.size()>MAX_PAYLOAD)throw std::invalid_argument("Limite AEAD excedido");
 }
 // Fixed-size chunks bound the work between cooperative DMA checks without
 // changing GCM's byte stream, nonce, tag or authenticated-data ordering.

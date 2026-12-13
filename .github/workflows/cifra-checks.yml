@@ -43,7 +43,7 @@ jobs:
       - name: Build prerequisites
         run: sudo apt-get update && sudo apt-get install -y libssl-dev libcurl4-openssl-dev
       - name: Native build, smoke, transport and gate fixtures
-        run: make -f Makefile.cifra -j2 all release-smoke-test entropy-test gate-dma-test
+        run: make -f Makefile.cifra -j2 all release-smoke-test entropy-test gate-dma-test power-guard-test
       - name: WAV at production KDF cost (platform fixtures)
         run: make -f Makefile.cifra -j2 wav-test
       - name: Unknown test groups must fail
