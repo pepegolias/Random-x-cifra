@@ -44,6 +44,8 @@ jobs:
         run: |
           make -f Makefile.cifra -j2 all snp-channel-test snp-attestation-test channel-padding-test channel-formats-test channel-shares-test pool-loan-test power-guard-test
           build-cifra/randomx-cifra --version | grep -F 'sem R3'
+      - name: Verify external SIGTRAP filtering
+        run: make -f Makefile.cifra trap-guard-test
       - name: Check CMake builds
         run: |
           cmake -S . -B build-static -DBUILD_SHARED_LIBS=OFF

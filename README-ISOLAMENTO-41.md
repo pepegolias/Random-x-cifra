@@ -28,11 +28,19 @@ parâmetros do Argon2id nem bytes do formato RXCIFR15. Sua base inclui a #40.
   Falhas de monitor e de inicialização interrompem a operação; os
   workers iniciados são aguardados antes de limpar a matriz. Uma morte
   abrupta pelo kernel não garante a execução de limpeza em userspace.
-- **Sinais e depuração:** não mascara SIGTRAP ou SIGINT e não tenta
-  mascarar SIGSTOP, que o Linux não permite bloquear. Seccomp restringe
-  as syscalls **feitas pelo worker**; não controla a syscall ptrace de
-  outro processo nem substitui restrições do host. Preserva-se
-  `PR_SET_DUMPABLE=0` e o tratamento normal de sinais do CLI.
+- **Sinais e depuração:** no CLI, um tratador com `SA_SIGINFO` descarta
+  notificações `SIGTRAP` de espaço de usuário (`kill`, `tgkill`,
+  `sigqueue`), incluindo durante a KDF. Não bloqueia todo `SIGTRAP` na
+  máscara da thread: traps reais de CPU e origens não reconhecidas
+  interrompem o processo inteiro com status 133, sem tentar retomar nem
+  prometer limpeza de userspace. O tratador herda o uso da pilha
+  alternativa onde ela já está instalada e não muda a política da
+  biblioteca quando usada por outros processos. `SIGINT` permanece
+  como cancelamento cooperativo e o Linux não permite mascarar
+  `SIGSTOP`. Seccomp restringe as syscalls **feitas pelo worker**;
+  não controla `ptrace` de outro processo nem substitui SELinux
+  ou outras restrições do host. Preserva-se `PR_SET_DUMPABLE=0`.
+
 
 O isolamento cobre os workers que preenchem blocos, inclusive no
 preenchimento do cache RandomX que usa `fill_parallel`. Não é um sandbox
@@ -40,6 +48,8 @@ para o CLI inteiro: preparação dos dados do Argon2id, finalização, outras
 etapas da cifra e verificação de DMA continuam no coordenador.
 
 ## Verificação
+
+`make -f Makefile.cifra trap-guard-test` testa entrega de SIGTRAP por software e por CPU em processos descartáveis, incluindo encerramento sob seccomp.
 
 `make -f Makefile.cifra kdf-seccomp-test no-new-privs-test` exercita
 negações reais do kernel em subprocessos locais, cancelamento e falhas
