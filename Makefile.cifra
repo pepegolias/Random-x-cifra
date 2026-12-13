@@ -590,3 +590,12 @@ channel-formats-test: $(BUILD)/tests/cifra/argon2_gpu_stream.o $(BUILD)/security
 channel-shares-test: $(BUILD)/tests/cifra/key_shares.o
 	$(CXX) $< $(LDFLAGS) -o $(BUILD)/channel-shares-test
 	$(BUILD)/channel-shares-test
+
+# Public integer / floating-point known-answer checks (#32).
+$(BUILD)/argon2-alu-check-tests: tests/cifra/argon2_alu_check.cpp src/argon2_alu_check.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) -o $@
+.PHONY: argon2-alu-check-test
+argon2-alu-check-test: $(BUILD)/argon2-alu-check-tests
+	$(BUILD)/argon2-alu-check-tests
+	python3 tests/cifra/argon2_voltage_policy.py
