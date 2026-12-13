@@ -448,7 +448,7 @@ if(RANDOMX_CIFRA_BUILD)
     list(APPEND CIFRA_PRIVATE_SYSCALL_SOURCES src/direct_syscalls.c src/direct_syscall_raw.c)
   endif()
   add_library(randomx-cifra-lib STATIC cifra/roughtime.cpp cifra/time_guard.cpp cifra/padded_archive.cpp cifra/swap_guard.cpp cifra/salt_health.cpp cifra/pq_transport.cpp cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/cpu_entropy.cpp cifra/signed_seed.cpp
-    cifra/salt.cpp cifra/salt_clock.cpp cifra/aead.cpp cifra/session_ratchet.cpp cifra/opaque_volume.cpp cifra/cost_verifier.cpp
+    cifra/salt.cpp cifra/salt_clock.cpp cifra/aead.cpp cifra/wav_envelope.cpp cifra/session_ratchet.cpp cifra/opaque_volume.cpp cifra/cost_verifier.cpp
   cifra/cifra.cpp cifra/primitives.cpp cifra/security.cpp cifra/crypto_runtime.cpp
   ${CIFRA_PRIVATE_SYSCALL_SOURCES})
   set_target_properties(randomx-cifra-lib PROPERTIES OUTPUT_NAME randomx-cifra CXX_STANDARD 11)
@@ -471,6 +471,12 @@ if(RANDOMX_CIFRA_BUILD)
     endif()
     add_executable(randomx-cifra cifra/main.cpp cifra/cet_runtime.cpp cifra/snp_attestation.cpp cifra/platform_qualification.cpp cifra/memory_encryption.cpp cifra/power_guard.cpp cifra/remote_random.cpp cifra/remote_https.cpp ${CIFRA_CURL_SOURCE}
       cifra/execution_integrity.cpp cifra/execution_integrity_stamp.S)
+    add_executable(rxc-snp-channel EXCLUDE_FROM_ALL tools/rxc_snp_channel.cpp cifra/snp_attestation.cpp)
+    set_property(TARGET rxc-snp-channel PROPERTY CXX_STANDARD 11)
+    target_link_libraries(rxc-snp-channel PRIVATE randomx-cifra-lib OpenSSL::Crypto)
+    if(BUILD_SHARED_LIBS)
+      target_sources(rxc-snp-channel PRIVATE src/blake2/blake2b.c)
+    endif()
     add_executable(rxc-snp-verifier EXCLUDE_FROM_ALL tools/rxc_snp_verifier.cpp cifra/snp_attestation.cpp)
     set_property(TARGET rxc-snp-verifier PROPERTY CXX_STANDARD 11)
     target_link_libraries(rxc-snp-verifier PRIVATE randomx-cifra-lib OpenSSL::Crypto)

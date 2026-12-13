@@ -25,6 +25,8 @@ using Hash = rxsecure::Array<uint8_t, 32>;
 using IV = Block;
 constexpr uint32_t MEMORY_KIB = 1048576, PASSES = 4, LANES = 4, ROUNDS = 320;
 constexpr size_t HEADER_SIZE = 2560, IV_ASSIGNMENT_SIZE = 1044, MAX_PLAIN = 64 * 1024 * 1024;
+constexpr size_t MAX_PAYLOAD = MAX_PLAIN + 1024;
+constexpr size_t MAX_ENVELOPE = HEADER_SIZE + MAX_PAYLOAD + 48;
 constexpr uint32_t FORMAT_VERSION = 15, PQ_FORMAT_VERSION = 16, GRAPH_FORMAT_VERSION = 17;
 static_assert(MEMORY_KIB>=65536 && PASSES>=4 && LANES>=1,"Security floor");
 
@@ -90,7 +92,9 @@ Bytes ctr(const Cipher& cipher, const IV& iv, const Bytes& input);
 
 struct Envelope {
     uint32_t version = FORMAT_VERSION;
-    uint64_t plain_size = 0;
+    uint64_t plain_size = 0; // Payload length after optional authenticated padding.
+    bool padded = false;
+    bool gpu_stream29 = false;
     Salt salt{};
     // Only the wrapped salt is serialized. salt is transient input to seal.
     rxsecure::Array<uint8_t,1288> salt_box{};

@@ -223,6 +223,20 @@ bool verify(const Bytes& policy,const Bytes& authority,const Bytes& vcek,const B
     if(needed<=0||size_t(needed)>der.size()||i2d_ECDSA_SIG(signature.get(),&dest)!=needed)return false;
     return signed_by(pk.get(),EVP_sha384(),p,SignedReport,der.data(),size_t(needed));
 }
+Bytes channel_report(const Challenge& challenge){
+    return get_report(challenge);
+}
+bool verify_channel_report(const Bytes& report,const Digest& binary,const Challenge& challenge){
+    // Do not trust certificates, measurement policy or time sent by the peer.
+    FD dir(open("/etc/randomx-cifra/snp-channel-client",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
+    struct stat st{};
+    if(fstat(dir.fd,&st)||st.st_uid||(st.st_mode&0022))
+        throw std::runtime_error("Diretorio de confianca do canal SNP inseguro");
+    const auto authority=load(dir.fd,"snp-authority.pub",32);
+    const auto policy=load(dir.fd,"snp-policy.bin",PolicyBytes);
+    const auto cert=load(dir.fd,"snp-vcek.der",8192);
+    return verify(policy,authority,cert,report,binary,challenge,roughtime::current());
+}
 bool guest_policy_installed(){
     const int raw=open("/etc/randomx-cifra",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(raw<0&&errno==ENOENT)return false;

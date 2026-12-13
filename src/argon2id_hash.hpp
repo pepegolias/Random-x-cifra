@@ -15,8 +15,8 @@ public:
     const uint8_t* header;
     size_t header_size;
     const uint32_t lanes,cache_lanes;
-    const bool graph;
-    BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p=LANES,uint32_t cache_p=LANES,bool graph_profile=false);
+    const bool graph,gpu_stream29;
+    BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p=LANES,uint32_t cache_p=LANES,bool graph_profile=false,bool use_gpu_stream29=false);
     ~BoundContext();
     BoundContext(const BoundContext&)=delete;
     BoundContext& operator=(const BoundContext&)=delete;

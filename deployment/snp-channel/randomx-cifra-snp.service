@@ -1,0 +1,22 @@
+[Unit]
+Description=RandomX-Cifra em convidado SEV-SNP reconciliado
+Wants=network-online.target
+After=network-online.target systemd-logind.service
+RequiresMountsFor=/run/rxcifra-snp
+[Service]
+Type=simple
+User=rxcifra-snp
+Group=rxcifra-snp
+EnvironmentFile=/etc/randomx-cifra/snp-channel.env
+ExecStart=/usr/local/bin/randomx-cifra-snp serve $RXC_SNP_ARGS
+ProtectSystem=strict
+ReadWritePaths=/run/rxcifra-snp -/var/lib/rxcifra-snp
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+LimitMEMLOCK=infinity
+LimitCORE=0
+TimeoutStopSec=infinity
+UMask=0077
+[Install]
+WantedBy=multi-user.target

@@ -7,6 +7,9 @@ using Digest=rxsecure::Array<uint8_t,32>;
 using Challenge=rxsecure::Array<uint8_t,64>;
 bool verify(const Bytes& policy,const Bytes& authority,const Bytes& vcek,
             const Bytes& report,const Digest& binary,const Challenge& challenge,const roughtime::Interval& now);
+// Transport proof only; seal/unlock still require the normal SNP authority receipt.
+Bytes channel_report(const Challenge& challenge);
+bool verify_channel_report(const Bytes& report,const Digest& binary,const Challenge& challenge);
 bool guest_policy_installed();
 void require_guest();
 void serve_remote_verifier();

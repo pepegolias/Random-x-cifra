@@ -1157,3 +1157,31 @@ NV com nome fixado, só prossiga se \(H=W\). Exija que o incremento
 produza \(H+1\) e sincronize o novo testemunho antes de usar
 \(H+1\) no salt. Não interprete TSC como prova de execução nativa
 ou a igualdade de dois estados revertidos como prova de atualidade.
+
+## Porta do padding autenticado e transporte WAV na linha reconciliada
+
+Nos pacotes novos do CLI, para o texto claro de comprimento L ≤ 64 MiB,
+N = 1024 · (⌊(L+8)/1024⌋+1), e a entrada efetiva do CTR é
+P || R[0:N-L-8] || LE64(L). R é o prefixo de uma resposta de 1.024
+bytes já decodificados de Base64 e validados; não há requisição na
+decifragem. O bit 63 da palavra de comprimento identifica N e entra
+nos campos de autenticação e de derivação do cabeçalho. Sob falha
+de autenticação, o programa não devolve dados. Após autenticar e
+desfazer CTR, exige que L seja canônico para N e limpa o sufixo
+descartado. Com bit 63 limpo, a leitura de arquivos sem padding
+não muda. Isso não converte o perfil de escrita reconciliado
+RXCIFR17 em RXCIFR15.
+
+O transporte WAV v2 aceito mantém as subchaves, a autenticação e a
+permutação de [EQUACOES-WAV-28.md](EQUACOES-WAV-28.md).
+O payload interno autenticado pode ser RXCIFR15, RXCIFR16 ou
+RXCIFR17, com ou sem padding em formatos admitidos. A validação do
+envelope interno permanece separada e obrigatória. A expansão de
+payload não muda a capacidade física do WAV. Para o perfil de
+escrita RXCIFR17, o tamanho interno de preflight é N+2560+32.
+
+Na versão reconciliada, o bloco B[j] do perfil #29 é o bloco **lógico**
+`rx_matrix_block(inst,j)`, não uma posição física fixa. A cauda de
+entrada do passeio preserva os XORs do perfil grafo RXCIFR17, quando
+ativo. A verificação redundante de integridade conserva a mesma
+operação determinista. A seleção permanece opcional e autenticada.

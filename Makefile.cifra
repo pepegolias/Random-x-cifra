@@ -36,7 +36,7 @@ $(BUILD)/src/argon2id_hash.o $(BUILD)/src/cpu_hardening.o: CXXFLAGS += -fno-jump
 RX_CPP = argon2_worker_arena argon2_dram argon2_ksm argon2_traffic_pages cpu_hardening platform_dma dma_watch aes_hash bytecode_machine cpu dataset dataset_jit_guard soft_aes vm_interpreted allocator assembly_generator_x86 instruction randomx superscalar vm_compiled vm_interpreted_light argon2_generator argon2id_hash memory_pool wide_state split_crypto instructions_portable virtual_machine vm_compiled_light jit_compiler_x86
 RX_C = secure_memory direct_syscalls direct_syscall_raw argon2id_fill argon2_ref argon2_ssse3 argon2_avx2 virtual_memory argon2_core reciprocal blake2/blake2b
 RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/src/jit_compiler_x86_static.o $(BUILD)/src/split_consume.o $(BUILD)/src/argon2_vector_clear.o
-CIFRA_OBJ = $(BUILD)/cifra/roughtime.o $(BUILD)/cifra/time_guard.o $(BUILD)/cifra/padded_archive.o $(BUILD)/cifra/swap_guard.o $(BUILD)/cifra/salt_health.o $(BUILD)/cifra/pq_transport.o $(BUILD)/cifra/cpu_entropy.o $(BUILD)/cifra/cost_verifier.o $(BUILD)/cifra/opaque_volume.o $(BUILD)/cifra/session_ratchet.o $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/instance_entropy.o $(BUILD)/cifra/signed_seed.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
+CIFRA_OBJ = $(BUILD)/cifra/roughtime.o $(BUILD)/cifra/time_guard.o $(BUILD)/cifra/padded_archive.o $(BUILD)/cifra/swap_guard.o $(BUILD)/cifra/salt_health.o $(BUILD)/cifra/pq_transport.o $(BUILD)/cifra/cpu_entropy.o $(BUILD)/cifra/cost_verifier.o $(BUILD)/cifra/opaque_volume.o $(BUILD)/cifra/session_ratchet.o $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/instance_entropy.o $(BUILD)/cifra/signed_seed.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/wav_envelope.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
 .PHONY: all clean test security-test pepper-input-test offline-test hardening-test partition-test entropy-test network-test
 all: $(BUILD)/randomx-cifra $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 $(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/salt_transcript_fixture.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
@@ -569,3 +569,28 @@ time-guard-test: $(BUILD)/time-guard-tests
 $(BUILD)/rxc-snp-verifier: $(BUILD)/tools/rxc_snp_verifier.o $(BUILD)/cifra/snp_attestation.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) -lcrypto -o $@
 -include $(BUILD)/tools/rxc_snp_verifier.d
+
+.PHONY: snp-channel snp-channel-test
+snp-channel: $(BUILD)/rxc-snp-channel
+$(BUILD)/rxc-snp-channel: $(BUILD)/tools/rxc_snp_channel.o $(BUILD)/cifra/snp_attestation.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -o $@
+-include $(BUILD)/tools/rxc_snp_channel.d
+snp-channel-test: snp-channel
+	python3 tests/cifra/snp_channel.py $(BUILD)/rxc-snp-channel tools/randomx-cifra-snp
+
+.PHONY: channel-padding-test
+channel-padding-test: $(BUILD)/tests/cifra/padding_payload.o
+	$(CXX) $< $(LDFLAGS) -o $(BUILD)/channel-padding-test
+	$(BUILD)/channel-padding-test
+
+.PHONY: channel-formats-test
+channel-formats-test: $(BUILD)/tests/cifra/argon2_gpu_stream.o $(BUILD)/security-v11-tests
+	$(CXX) $(BUILD)/tests/cifra/argon2_gpu_stream.o $(BUILD)/librandomx.a $(LDFLAGS) -o $(BUILD)/channel-gpu-transcript-test
+	$(BUILD)/channel-gpu-transcript-test
+	$(BUILD)/security-v11-tests gate
+	python3 tests/cifra/tpm_pcr_wrapper.py
+
+.PHONY: channel-shares-test
+channel-shares-test: $(BUILD)/tests/cifra/key_shares.o
+	$(CXX) $< $(LDFLAGS) -o $(BUILD)/channel-shares-test
+	$(BUILD)/channel-shares-test

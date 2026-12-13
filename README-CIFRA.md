@@ -81,3 +81,8 @@ Veja [pacotes de tamanho aproximado](README-PADDING-28.md).
 
 Para migrar o diário TPM e configurar tempo assinado para HTTPS, veja
 [Proposta #31: barreira temporal](README-TEMPO-31.md).
+
+## Canal de execução isolada da base reconciliada
+
+Veja [README-SNP-CANAL.md](README-SNP-CANAL.md) para a candidata de
+execução do núcleo inteiro via AMD SEV-SNP sobre esta linha.
