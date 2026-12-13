@@ -101,10 +101,10 @@ hermetic-bin: $(BUILD)/randomx-cifra-hermetic
 $(BUILD)/randomx-cifra-hermetic: $(CLI_OBJ) $(HERMETIC_VERIFY) $(BUILD)/cifra/execution_integrity_stamp.o $(BUILD)/cifra/curl_static.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a $(SEAL_ELF) FORCE_HERMETIC
 	$(CXX) $(filter %.o %.a,$^) $(LDFLAGS) $(INTEGRITY_LD) $(CET_STATIC_STARTUP_LD) -static-pie -Wl,--strip-all $(STATIC_CURL_LIBS) -o $@
 	python3 $(SEAL_ELF) --hermetic --require-shstk $(HERMETIC_SIGN_ARG) $@
-# The static HTTPS fixture cannot be selected by the installed CLI.
-$(BUILD)/cifra-entropy-fixture: $(CLI_OBJ) $(INTEGRITY_OBJ) $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a $(SEAL_ELF)
-	$(CXX) $(filter %.o %.a,$^) $(filter-out -static,$(LDFLAGS)) $(INTEGRITY_LD) $(STATIC_CRYPTO_LIBS) -Wl,--wrap=CRYPTO_set_mem_functions -Wl,--wrap=OPENSSL_cleanup -static -o $@
-	python3 $(SEAL_ELF) $@
+# URL/TLS hooks exist only in this explicit component-test executable.
+$(BUILD)/cifra-entropy-fixture: $(BUILD)/tests/cifra/entropy_probe.o $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lssl -lcrypto -Wl,--wrap=CRYPTO_set_mem_functions -Wl,--wrap=OPENSSL_cleanup -Wl,--wrap=_ZN5cifra9roughtime5fetchERKSt8functionIFvvEE -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+-include $(BUILD)/tests/cifra/entropy_probe.d
 $(BUILD)/https-loader-probe: $(BUILD)/tests/cifra/https_loader_probe.o $(BUILD)/cifra/curl_loader.o
 	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) -lcrypto -ldl -o $@
 entropy-test: $(BUILD)/randomx-cifra $(BUILD)/cifra-entropy-fixture $(BUILD)/https-loader-probe
@@ -113,8 +113,15 @@ $(BUILD)/randomx-tests: $(BUILD)/tests/cifra/randomx_argon.o $(BUILD)/librandomx
 	$(CXX) $^ $(LDFLAGS) -o $@
 $(BUILD)/cifra-test-driver: $(BUILD)/tests/cifra/driver.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -o $@
-$(BUILD)/cifra-dependency-tests: $(BUILD)/tests/cifra/dependency.o $(BUILD)/cifra/primitives.o $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -o $@
+$(BUILD)/cifra-dependency-tests: $(BUILD)/tests/cifra/dependency.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=_ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: dependency-test selector-test release-smoke-test qualified-test
+dependency-test: $(BUILD)/cifra-dependency-tests
+	$(BUILD)/cifra-dependency-tests
+selector-test: $(BUILD)/security-v11-tests
+	@set -e; log=$$(mktemp); trap 'rm -f "$$log"' EXIT; 	  if $(BUILD)/security-v11-tests grupo-inexistente >"$$log" 2>&1; then cat "$$log"; exit 1; fi; 	  grep -F 'Grupo desconhecido ou sem verificacoes' "$$log"
+release-smoke-test: $(BUILD)/randomx-cifra
+	python3 tests/cifra/release_smoke.py --build $(BUILD)
 $(BUILD)/offline-runner: tests/cifra/offline_runner.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 $< $(LDFLAGS) -o $@
@@ -126,8 +133,11 @@ hardening-test: all $(BUILD)/cifra-hardening-tests
 	python3 tests/cifra/hardening.py --tester $(BUILD)/cifra-hardening-tests --binary $(BUILD)/randomx-cifra --driver $(BUILD)/cifra-test-driver --report $(BUILD)/hardening.json
 partition-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/offline-runner
 	$(BUILD)/offline-runner python3 tests/cifra/partition.py --build $(BUILD)
-offline-test: $(BUILD)/offline-runner $(BUILD)/randomx-cifra $(BUILD)/cifra-test-driver
-	$(BUILD)/offline-runner python3 tests/cifra/pipeline.py --binary $(BUILD)/randomx-cifra --driver $(BUILD)/cifra-test-driver
+# Component coverage without network; the production writer always fetches padding.
+offline-test: pq-v16-test channel-formats-test channel-padding-test dependency-test selector-test
+qualified-test: $(BUILD)/randomx-cifra
+	@test -n "$(RXC_TEST_RAMFS)" || { echo 'Informe RXC_TEST_RAMFS (ramfs privado em host qualificado)' >&2; exit 2; }
+	python3 tests/cifra/pipeline.py --binary $(BUILD)/randomx-cifra --ramfs "$(RXC_TEST_RAMFS)"
 test: security-test pepper-input-test
 network-test: $(BUILD)/randomx-cifra
 	python3 tests/cifra/default_salt.py --binary $(BUILD)/randomx-cifra --report $(BUILD)/default-salt.json
