@@ -5,6 +5,7 @@
 #include "padded_archive.hpp"
 #include "swap_guard.hpp"
 #include "cet_runtime.hpp"
+#include "trap_guard.hpp"
 #include <thread>
 #include "platform_qualification.hpp"
 #include "snp_attestation.hpp"
@@ -798,6 +799,7 @@ int main(int argc,char** argv){
         }
         cifra::cet::SignalStack main_signals;
         cifra::cet::install_cancellation(interrupt);
+        cifra::cet::install_trap_guard();
         cifra::power::Guard power_operation(stopped);
         int result=1;
         rxsecure::Thread operation([&](){
