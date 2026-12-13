@@ -1,3 +1,4 @@
+#include "padding_payload.hpp"
 #include "power_guard.hpp"
 #include "power_cancel.hpp"
 #include "cifra.hpp"
@@ -225,6 +226,7 @@ Nao ha opcao para desligar essas protecoes. Falhas impedem a operacao.
 --prepare-sleep PID cancela a operacao local e espera a confirmacao de limpeza.
 --portable seleciona interpretador e AES por software, com o mesmo protocolo.
 Arquivos: ate 64 MiB. Saidas novas, sem sobrescrita. Nao ha busca publica.
+seal adiciona padding aleatorio via HTTPS; unlock remove o padding sem rede.
 seal --cover-wav original.wav aplica o envelope do WAV PCM ao RXCIFR15.
 unlock aceita RXCIFR15 ou WAV integrado com os mesmos --key e --target.
 O WAV usa subchaves distintas e o pepper; ver README-WAV-28.md.
@@ -363,15 +365,23 @@ static int run_main(int argc,char** argv){
             auto assignment=cifra::IvAssignment::parse(read_file(args.get("--iv-user"),cifra::IV_ASSIGNMENT_SIZE,output_check));
             cifra::Envelope e;Secrets s;read_secret(args.get("--key"),s.key,"A chave",output_check);
             SecretBytes plain;plain.value=read_file(args.get("--in"),cifra::MAX_PLAIN,output_check);
+            const size_t padded_size=cifra::padding::size_for(plain.value.size(),cifra::MAX_PLAIN);
             cifra::Bytes cover;
             if(args.has("--cover-wav")){
                 cover=read_file(args.get("--cover-wav"),cifra::wav::max_cover,output_check);
-                cifra::wav::require_capacity(cover,plain.value.size()+cifra::HEADER_SIZE+48,output_check);
+                cifra::wav::require_capacity(cover,padded_size+cifra::HEADER_SIZE+48,output_check);
             }
             if(args.has("--salt"))read_secret(args.get("--salt"),e.salt,"O salt",output_check);
             else cifra::remote::fill(e.salt.data(),e.salt.size(),&stopped,output_check);
             if(args.has("--block")){SecretBytes b;b.value=read_file(args.get("--block"),cifra::MAX_PLAIN,output_check);e.challenge=cifra::hash("RXC/CHALLENGE/v15",b.value.data(),b.value.size());}
             else random_bytes(e.challenge.data(),e.challenge.size());
+            {
+                rxsecure::Array<uint8_t,cifra::padding::block_size> random_padding;
+                cifra::remote::fill(random_padding.data(),random_padding.size(),&stopped,output_check);
+                output_check();
+                cifra::padding::append(plain.value,random_padding.data(),random_padding.size(),cifra::MAX_PLAIN);
+                e.padded=true;
+            }
             if(stop_requested())return 130;
             output_check();
             uint32_t sequence=cifra::reserve_sequence(state_path,assignment,output_check);
@@ -401,13 +411,13 @@ static int run_main(int argc,char** argv){
                 read_secret(args.get("--target"),s.target,"O target",output_check);
             }
             if(command=="info"){
-                auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_PLAIN+cifra::HEADER_SIZE+48));
-                std::cout<<"Formato: "<<container_format<<"\nCifra: "<<cipher_version<<", estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; AES-256-GCM externo\nEpoca declarada: "<<e.policy.epoch<<"\nBytes originais: "<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
+                auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_ENVELOPE));
+                std::cout<<"Formato: "<<container_format<<"\nCifra: "<<cipher_version<<", estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; AES-256-GCM externo\nEpoca declarada: "<<e.policy.epoch<<(e.padded?"\nBytes com padding: ":"\nBytes originais: ")<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
             }
             if(stop_requested())return 130;
             cifra::Access access;SecretBytes plain;
             auto e=[&](){
-                auto input=read_file(args.get("--in"),cifra::MAX_PLAIN+cifra::HEADER_SIZE+48,output_check);
+                auto input=read_file(args.get("--in"),cifra::MAX_ENVELOPE,output_check);
                 if(cifra::wav::is_riff(input))
                     return cifra::Envelope::parse(cifra::wav::unpack(input,s.key,s.target,access.pepper(),output_check));
                 return cifra::Envelope::parse(input);

@@ -149,7 +149,7 @@ Bytes associated(const Bytes& fp){
     return bytes;
 }
 void check_length(size_t size,size_t cover){
-    if(size<inner_overhead||size>MAX_PLAIN||cover/32<prefix_size+tag_size||
+    if(size<inner_overhead||size>MAX_ENVELOPE||cover/32<prefix_size+tag_size||
        size>cover/32-prefix_size-tag_size)invalid();
 }
 }

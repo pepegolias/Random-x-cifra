@@ -132,6 +132,21 @@ void gate(){
     deny_keyring=true;rejects([&](){cifra::Access forbidden;},"keyring denial has no fallback");deny_keyring=false;
     check(matrix_allocations==0,"all preflight rejections made zero matrix allocations");
 }
+void padding_wire(){
+    auto old=envelope();
+    auto old_wire=old.serialize();
+    auto prior=cifra::Envelope::parse(old_wire);
+    check(!prior.padded&&prior.serialize()==old_wire,"plain RXCIFR15 length unchanged");
+    auto fresh=old;
+    fresh.padded=true;fresh.plain_size=1024;
+    fresh.ciphertext.assign(1024,0x5a);
+    const auto wire=fresh.serialize();
+    auto parsed=cifra::Envelope::parse(wire);
+    check(parsed.padded&&parsed.plain_size==1024&&parsed.serialize()==wire,"canonical padded RXCIFR15 length roundtrip");
+    check(wire.size()==3632,"padded RXCIFR15 length includes only header, payload and tags");
+    auto short_one=fresh;short_one.plain_size=33;short_one.ciphertext.resize(33);
+    rejects([&](){cifra::Envelope::parse(short_one.serialize());},"nonaligned padded length refused");
+}
 void topology_profile(){
     auto e=envelope();e.policy.lanes=e.policy.cache_lanes=2;auto header=e.base();
     rxsecure::Array<uint8_t,32> raw;raw.fill(3);rxsecure::Split pepper(32);pepper.set(0,raw.data(),32);
@@ -424,6 +439,7 @@ int main(int argc,char** argv){try{
     if(group=="cipher"||group=="all")cipher();
     if(group=="aead"||group=="all")aead();
     if(group=="pool")pool();
+    if(group=="padding"||group=="all")padding_wire();
     if(group=="wav"||group=="all")wav_suite();
     if(!checks)throw std::invalid_argument("Grupo de testes desconhecido: "+group);
     std::cout<<"PASS: "<<checks<<" checks; synthetic fixtures, not real HSM/keyring/page-lock certification\n";return 0;
