@@ -42,7 +42,7 @@ jobs:
           git checkout --detach FETCH_HEAD
       - name: Build native CLI and verify the reconciled controls
         run: |
-          make -f Makefile.cifra -j2 all snp-channel-test snp-attestation-test channel-padding-test channel-formats-test channel-shares-test pool-loan-test power-guard-test
+          make -f Makefile.cifra -j2 all argon2-alu-check-test snp-channel-test snp-attestation-test channel-padding-test channel-formats-test channel-shares-test pool-loan-test power-guard-test
           build-cifra/randomx-cifra --version | grep -F 'sem R3'
       - name: Check CMake builds
         run: |

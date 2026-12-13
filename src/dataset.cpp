@@ -50,6 +50,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "argon2.h"
 #include "argon2_core.h"
 #include "argon2id_hash.hpp"
+#include "argon2_alu_check.hpp"
 #include "cpu_hardening.hpp"
 #include "platform_dma.hpp"
 #include "dma_watch.hpp"
@@ -104,6 +105,7 @@ namespace randomx {
 			else rxargon::Operation::check_current_dma();
 		};
 		check_dma();
+		rxargon::alu32::require();
 		uint32_t memory_blocks, segment_length;
 		argon2_instance_t instance{};
 		argon2_context context;

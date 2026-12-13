@@ -1,5 +1,6 @@
 #include "argon2_gpu_stream.hpp"
 #include "argon2id_hash.hpp"
+#include "argon2_alu_check.hpp"
 #include "argon2_worker_arena.hpp"
 #include <array>
 #include "argon2_traffic_pages.hpp"
@@ -252,6 +253,7 @@ void fill_parallel(argon2_instance_t& inst){
         cancel.check();cancel.rethrow();
         const auto cpus=physical_cpus(lanes+1);
         CoordinatorAffinity coordinator(cpus[lanes]);
+        alu32::require();
         require_indirect_branch_mitigation();
         integrity::Progress progress(passes);
         TrafficPages traffic;
@@ -293,6 +295,7 @@ void fill_parallel(argon2_instance_t& inst){
                             for(unsigned j=0;j<16;++j)canary[j]=(*token)[j];
                             try {
                                 pin_current_thread(cpus[pos.lane]);
+                                alu32::require();
                                 require_indirect_branch_mitigation();
                                 restrict_kdf_worker(); // after pthread setup, before touching the matrix
                                 rx_argon2id_fill_segment(&worker_record,pos);
@@ -397,6 +400,7 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
         throw std::runtime_error("Protecao obrigatoria das entradas/saida Argon2id falhou");
     require_indirect_branch_mitigation();
     physical_cpus(lanes+1); // Refuse a reader lacking the recorded number of cores before allocation.
+    alu32::require(); // Before deriving from credentials; workers probe again after pinning.
     const uint32_t blocks=(memory/(4*lanes))*(4*lanes);
     if (uint64_t(blocks)*sizeof(block)>std::numeric_limits<size_t>::max())
         throw std::invalid_argument("Memoria Argon2id excede a arquitetura");
