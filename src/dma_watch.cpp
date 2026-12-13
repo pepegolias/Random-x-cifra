@@ -1,3 +1,4 @@
+#include "power_cancel.hpp"
 /* New reconstruction from the authorized contract; not historical bytes. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1
@@ -219,6 +220,7 @@ DmaWatch::~DmaWatch() noexcept { if(fd_>=0) ::close(fd_); }
     throw std::runtime_error(dma_watch_failure_message(failure_));
 }
 void DmaWatch::check() {
+    cifra::power::check();
     if(failure_!=DmaWatchFailure::none) fail(failure_);
     drain();
     // Changing a sysfs security/domain attribute need not generate a uevent.
