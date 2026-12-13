@@ -195,6 +195,8 @@ void rx_argon2id_fill_segment_reference(const argon2_instance_t *instance,
 		ref_block =
 			instance->memory + instance->lane_length * ref_lane + ref_index;
 		curr_block = instance->memory + curr_offset;
+        const uint64_t ancestry=ref_block->v[127]*UINT64_C(0x9e3779b97f4a7c15)+
+            instance->memory[prev_offset].v[0]*UINT64_C(0xd6e8feb86659fd93)+ref_block->v[0];
 		if (ARGON2_VERSION_10 == instance->version) {
 			/* version 1.2.1 and earlier: overwrite, not XOR */
 			fill_block(instance->memory + prev_offset, ref_block, curr_block, 0);
@@ -209,5 +211,6 @@ void rx_argon2id_fill_segment_reference(const argon2_instance_t *instance,
 					curr_block, 1);
 			}
 		}
+        if(instance->graph_profile)curr_block->v[127]^=ancestry;
 	}
 }

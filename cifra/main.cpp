@@ -1,14 +1,35 @@
+#include "key_shares.hpp"
 #include "padding_payload.hpp"
+#include "wav_envelope.hpp"
+#include "pq_transport.hpp"
+#include "padded_archive.hpp"
+#include "swap_guard.hpp"
+#include "cet_runtime.hpp"
+#include <thread>
+#include "platform_qualification.hpp"
+#include "snp_attestation.hpp"
+#include "memory_encryption.hpp"
 #include "power_guard.hpp"
-#include "power_cancel.hpp"
+#include "execution_integrity.hpp"
 #include "cifra.hpp"
+#include "argon2id_hash.hpp"
+#include "cpu_hardening.hpp"
+#include <fstream>
+#include <atomic>
 #include "iv_journal.hpp"
 #include "remote_random.hpp"
 #include "salt.hpp"
 #include "memory_pool.hpp"
 #include "dma_watch.hpp"
 #include "pending_file.hpp"
-#include "wav_envelope.hpp"
+#include "volatile_output.hpp"
+#include "opaque_volume.hpp"
+#include "cost_verifier.hpp"
+#include "hardware_counter.hpp"
+#include "time_guard.hpp"
+#include "roughtime.hpp"
+#include "crypto_runtime.hpp"
+#include "instance_entropy.hpp"
 #include <memory>
 #include <functional>
 #include <algorithm>
@@ -28,9 +49,9 @@
 #include <unistd.h>
 
 namespace {
-volatile std::sig_atomic_t stopped=0;
-void interrupt(int){stopped=1;}
-bool stop_requested(){return stopped||cifra::power::cancelled().load(std::memory_order_acquire);}
+static_assert(ATOMIC_BOOL_LOCK_FREE==2,"CLI cancellation needs a signal-safe atomic flag");
+std::atomic<bool> stopped{false};
+void interrupt(int) noexcept {stopped.store(true,std::memory_order_relaxed);}
 struct FD {
     int value;
     explicit FD(int fd):value(fd){if(fd<0)throw std::runtime_error(std::strerror(errno));}
@@ -77,16 +98,24 @@ void ensure_new(const std::string& path){
     if(errno!=ENOENT)throw std::runtime_error("Nao foi possivel verificar o caminho de saida");
 }
 using cifra::output::PendingFile;
-void write_new(const std::string& path,const uint8_t* data,size_t size,const Check& check={}){
-    PendingFile file(path,data,size,check);file.publish();file.retain();
+using cifra::output::VolatileDestination;
+using cifra::output::VolatilePendingFile;
+void write_volatile(const VolatileDestination& out,const uint8_t* data,size_t size,const Check& check={}) {
+    VolatilePendingFile file(out,data,size,check);file.publish();file.retain();
 }
 struct Args {
     std::map<std::string,std::string> values;
+    std::vector<std::string> share_paths;
     bool portable=false;
     Args(int argc,char** argv){
         for(int i=2;i<argc;++i){std::string a=argv[i];
+            if(a=="--key-share"){
+                if(i+1==argc||share_paths.size()>=cifra::shares::max_shares)
+                    throw std::invalid_argument("Informe caminhos para ate 32 cotas");
+                share_paths.emplace_back(argv[++i]);continue;
+            }
             if(a=="--portable"){if(portable)throw std::invalid_argument("Opcao duplicada");portable=true;continue;}
-            if(a.size()<3||a.substr(0,2)!="--"||i+1==argc||values.count(a))throw std::invalid_argument("Opcao invalida ou sem valor: "+a);
+            if(a.size()<3||a.substr(0,2)!="--"||i+1==argc||values.count(a))throw std::invalid_argument("Opcao invalida, duplicada ou sem valor");
             values[a]=argv[++i];
         }
     }
@@ -94,7 +123,9 @@ struct Args {
     const std::string& get(const char* k)const{auto i=values.find(k);if(i==values.end())throw std::invalid_argument(std::string("Falta ")+k);return i->second;}
     void allow(std::initializer_list<const char*> names,bool use_portable=true)const{
         std::set<std::string> accepted;for(auto s:names)accepted.insert(s);
-        for(auto& p:values)if(!accepted.count(p.first))throw std::invalid_argument("Opcao desconhecida: "+p.first);
+        for(auto& p:values)if(!accepted.count(p.first))throw std::invalid_argument("Opcao desconhecida");
+        if(!share_paths.empty()&&!accepted.count("--key-share"))
+            throw std::invalid_argument("--key-share nao se aplica a este comando");
         if(portable&&!use_portable)throw std::invalid_argument("--portable nao se aplica a este comando");
     }
 };
@@ -107,6 +138,33 @@ void read_secret(const std::string& path,cifra::SecretKey& secret,const char* la
     SecretBytes bytes;bytes.value=read_file(path,secret.size(),check);
     if(bytes.value.size()!=secret.size())throw std::runtime_error(std::string(label)+" deve ter exatamente 1280 bytes");
     secret.capture(bytes.value.data(),bytes.value.size());
+}
+void read_operation_key(const Args& args,cifra::SecretKey& key,const Check& check){
+    using namespace cifra::shares;
+    if(args.has("--key")==!args.share_paths.empty())
+        throw std::invalid_argument("Informe --key ou cotas --key-share, nao os dois");
+    if(args.has("--key")){read_secret(args.get("--key"),key,"A chave",check);return;}
+    rxsecure::Array<uint8_t,key_size> reconstructed{};
+    std::vector<cifra::Bytes> buffers;
+    buffers.reserve(args.share_paths.size());
+    Cohort cohort;
+    for(const auto& path:args.share_paths){
+        auto part=read_file(path,wire_size,check);
+        cohort.accept(part.data(),part.size());
+        buffers.push_back(std::move(part));
+    }
+    if(!cohort.complete())throw std::invalid_argument("Informe exatamente o limiar de cotas");
+    const auto k=cohort.threshold;
+    for(size_t i=0;i<k;++i){
+        check_input(check);
+        const auto f=weight(cohort.indices.data(),k,i);
+        auto& part=buffers[i];
+        for(size_t j=0;j<key_size;++j)reconstructed[j]^=multiply(f,part[meta_size+j]);
+        cifra::wipe(part.data(),part.size());
+        part.clear();
+    }
+    check_input(check);
+    key.capture(reconstructed.data(),reconstructed.size());
 }
 uint32_t identifier(const std::string& text){
     if(text.empty())throw std::invalid_argument("Identificador vazio");
@@ -130,7 +188,7 @@ rxsecure::Array<uint8_t,32> read_pepper_pipe(const std::string& value,const Chec
         for(;;){
             check_input(check);
             auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
-            if(stop_requested()||remaining<=0)throw std::runtime_error("Pepper indisponivel");
+            if(stopped||remaining<=0)throw std::runtime_error("Pepper indisponivel");
             pollfd wait{fd,POLLIN,0};int ready=::poll(&wait,1,int(std::min<int64_t>(remaining,100)));
             const int poll_error=errno;
             check_input(check);
@@ -149,34 +207,42 @@ rxsecure::Array<uint8_t,32> read_pepper_pipe(const std::string& value,const Chec
         if(n<0&&read_error==EINTR)continue;if(n<=0)throw std::runtime_error("Pepper deve conter 32 bytes");done+=size_t(n);
     }
     wait_for_input();rxsecure::Array<uint8_t,1> extra;ssize_t trailing;
-    do{check_input(check);trailing=::read(fd,extra.data(),1);}while(trailing<0&&errno==EINTR&&!stop_requested());
+    do{check_input(check);trailing=::read(fd,extra.data(),1);}while(trailing<0&&errno==EINTR&&!stopped);
     check_input(check);
-    if(stop_requested()||trailing!=0){throw std::runtime_error("Pepper deve conter exatamente 32 bytes e EOF");}
+    if(stopped||trailing!=0){throw std::runtime_error("Pepper deve conter exatamente 32 bytes e EOF");}
     return pepper;
 }
-constexpr const char* cipher_version="v0.17";
-constexpr const char* container_format="RXCIFR15";
-void identify(){
-    std::cout<<"RandomX-Cifra "<<cipher_version<<" | "<<container_format<<" | WAV\n";
-}
-void help(){identify();std::cout<<R"(
+void help(){std::cout<<R"(RandomX-Cifra review38-policy-fork-20261126 (base 15.1.0; isolated recovery) | cifra v0.17 | CTR-FF8192 + AES-256-GCM + Argon2id MAC | Linux x86-64
 
   authority-gen --secret-out autoridade.key --public-out autoridade.pub
   policy-sign --authority-key autoridade.key --epoch N --out politica.bin [--lanes N]
   security-init --authority-public autoridade.pub --policy politica.bin --pepper-fd FD
   policy-advance --policy nova-politica.bin
+  --roughtime-check  Verifica o intervalo UTC assinado; nao carrega chaves.
 
   keygen --in minha-chave.txt --out chave.bin
   saltgen --out salt.bin
+  salt-enroll-counter [--previous /caminho/estado-anterior]
   ivgen --out iv-central-dia.bin
   iv-derive --central-iv iv-central-dia.bin --day YYYY-MM-DD
             --group ID --user ID --out usuario.iv
+  iv-journal-migrate --in legado.ivlog --out novo.ivlog
+  key-split --key chave --threshold K --shares N --out-prefix /ramfs/lote
+  seal e unlock aceitam --key-share repetido em vez de --key.
   seal --in original --out segredo.rxc --key chave.bin --target-out segredo.target
        --iv-user usuario.iv --iv-state contadores.ivlog
-       [--salt salt.bin] [--block bloco.bin] [--cover-wav original.wav] [--portable]
-  unlock --in segredo.rxc|audio.wav --out recuperado --key chave.bin --target segredo.target
+       [--salt salt.bin] [--block bloco.bin] [--cover-wav original.wav] [--portable] [--kdf-profile gpu-stream29]
+  unlock --in segredo.rxc --out recuperado --key chave.bin --target segredo.target
          [--portable]
   info --in arquivo.rxc
+  opaque-pack --first A.rxc --first-key chaveA --second B.rxc --second-key chaveB
+              --slot-capacity BYTES --out volume
+  opaque-unpack --in volume --key chave --out arquivo-em-ramfs.rxc
+  pad-pack --in arquivo.rxc --key chave-aleatoria-de-32-bytes --out pacote.rxp [--bucket-mib N]
+  pad-unpack --in pacote.rxp --key chave-aleatoria-de-32-bytes --out arquivo.rxc
+  cost-init --key credencial --out registro [--passes N]
+  cost-upgrade --in registro --out novo-registro --passes N
+  cost-check --in registro --key credencial [--target-ms N --upgrade-out novo-registro]
 
 Tres niveis: IV central diario -> IV de grupo -> IV de usuario.
 ivgen obtem o IV central diario de 1024 bytes via HTTPS de csprng.xyz.
@@ -207,6 +273,8 @@ API: https://csprng.xyz/v1/api?length=N&format=base64 (length, nao legth).
 HTTPS e JSON/Base64 sao verificados; erros interrompem, sem fallback local.
 O provedor conhece o complemento que fornece; ele nao substitui o segredo escolhido.
 Geracao requer rede; unlock, arvore e cifra sao locais. Data e IDs sao manuais.
+Saidas em claro (chaves, sais, IVs, target e dados recuperados) exigem ramfs.
+Ciphertext, politica assinada, chave publica e diario de IV mantem seus caminhos.
 Mascaras de RAM, desafio e limpeza continuam usando o CSPRNG local do kernel.
 Pepper obrigatorio de 32 bytes e autoridade/epoca minima ficam no keyring do
 kernel por UID, nunca em variavel de ambiente ou no .rxc. security-init recebe
@@ -223,31 +291,62 @@ Argon2id: 1 GiB / t=4 / p autenticado pela topologia fisica. Reserve 2 GiB de RA
 Obrigatorio: paginas bloqueadas, exclusao de dumps, limpeza CSPRNG -> zeros.
 Nao ha opcao para desligar essas protecoes. Falhas impedem a operacao.
 --security-check testa as protecoes e a alocacao simultanea de Argon2id/cache.
---prepare-sleep PID cancela a operacao local e espera a confirmacao de limpeza.
 --portable seleciona interpretador e AES por software, com o mesmo protocolo.
 Arquivos: ate 64 MiB. Saidas novas, sem sobrescrita. Nao ha busca publica.
-seal adiciona padding aleatorio via HTTPS; unlock remove o padding sem rede.
-seal --cover-wav original.wav aplica o envelope do WAV PCM ao RXCIFR15.
-unlock aceita RXCIFR15 ou WAV integrado com os mesmos --key e --target.
-O WAV usa subchaves distintas e o pepper; ver README-WAV-28.md.
 O IV efetivo e o contexto publico ficam no .rxc; a raiz diaria nao e gravada nele.
 Pool: um bucket de 1 GiB, orcamento de 2 GiB, teto de 70%, fila de ate 60s.
 Uma operacao pesada por UID. Requer cgroup v2 visivel. Nao garante ausencia de OOM.
+pq-keygen --seed-out <ramfs> --public-out <arquivo>
+pq-key-wrap --in <chave 1280 bytes> --recovery <32 bytes aleatorios> --public <chave publica> --out <pacote>
+pq-key-unwrap --in <pacote> --recovery <32 bytes aleatorios> --seed <seed privada> --out <ramfs>
+
 RXCIFR01/02/03/04/05/06/07/08/09/10 requerem a versao correspondente para recuperacao.
-Fichas e diarios anteriores sao incompativeis: crie nova raiz de 1024 bytes, ficha e diario.
+Diarios RXIVLG11: pare todos os gravadores e use iv-journal-migrate --in LEGADO --out NOVO.
+Em seguida use so o NOVO em --iv-state e nunca reinicie o diario com a mesma ficha.
 Exit codes: 0=sucesso, 1=erro, 2=autenticacao invalida, 74=falha fatal de protecao/limpeza, 130=interrompido.
 )";}
 }
 static int run_main(int argc,char** argv){
-    if(std::signal(SIGINT,interrupt)==SIG_ERR||std::signal(SIGTERM,interrupt)==SIG_ERR||
-       std::signal(SIGPWR,interrupt)==SIG_ERR){
-        std::cerr<<"Erro: cancelamento cooperativo indisponivel\n";return 1;
-    }
+    rxargon::InterruptionScope cancel_argon2(stopped);
+    rxargon::IdleScope idle_argon2(cifra::swapguard::protect_cli_idle);
     try{
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
-        if(command=="--version"){identify();return 0;}
+        if(command=="--version"){std::cout<<"RandomX-Cifra sem R3 (base reconciliada) / cifra v0.17 / RXCIFR17 (le RXCIFR15/16) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
+        if(command=="--roughtime-check"){
+            if(argc!=2)throw std::invalid_argument("--roughtime-check nao recebe argumentos");
+            cifra::crypto::require();
+            const auto now=cifra::roughtime::current();
+            std::cout<<"RXC-ROUGHTIME-1 "<<now.lower<<' '<<now.upper<<'\n';
+            return 0;
+        }
+        if(command=="--cet-check"){
+            cifra::cet::require_locked_shadow_stack();
+            bool inherited=false;
+            std::thread child([&]{inherited=cifra::cet::shadow_stack_active();});
+            child.join();
+            if(!inherited)throw std::runtime_error("CET shadow stack nao herdada pelo thread");
+            std::cout<<"Shadow Stack ativa desde o startup, travada e herdada pelo thread\n";
+            return 0;
+        }
+        if(command=="--attestation-check"){
+            cifra::snp::require_debug_clear();
+            cifra::snp::require_guest();
+            std::cout<<"Laudo SEV-SNP e politica assinada verificados; nenhum segredo carregado\n";
+            return 0;
+        }
+        if(command=="--platform-check"){
+            const auto status=cifra::platform::inspect();
+            std::cout<<cifra::platform::description(status)<<'\n';
+            return status==cifra::platform::Status::Admitted?0:1;
+        }
         if(command=="--security-check"){
+            std::ifstream smt("/sys/devices/system/cpu/smt/active");
+            int enabled=-1;
+            if(smt>>enabled&&enabled==1)
+                std::cerr<<"SMT ativo no host; so nucleos com irmas offline sao elegiveis.\n";
+            rxargon::topology_lanes();
+            rxargon::require_indirect_branch_mitigation();
             rxargon::Operation admission;
             struct Region {
                 void* p;
@@ -258,24 +357,64 @@ static int run_main(int argc,char** argv){
             return 0;
         }
         Args args(argc,argv);
+        if(command=="pq-keygen"){
+            args.allow({"--seed-out","--public-out"},false);
+            const auto& secret=args.get("--seed-out");const auto& pub=args.get("--public-out");
+            if(secret==pub)throw std::invalid_argument("Use saidas separadas");
+            VolatileDestination destination(secret);ensure_new(pub);
+            rxplatform::DmaWatch watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
+            check();SecretBytes seed;seed.value.resize(cifra::pq::SEED);
+            random_bytes(seed.value.data(),seed.value.size());
+            auto key=cifra::pq::public_key(seed.value);
+            VolatilePendingFile s(destination,seed.value.data(),seed.value.size(),check);
+            PendingFile p(pub,key.data(),key.size(),check);
+            s.publish();p.publish();check();s.retain();p.retain();return 0;
+        }
+        if(command=="pq-key-wrap"||command=="pq-key-unwrap"){
+            const bool wrap=command=="pq-key-wrap";
+            if(wrap)args.allow({"--in","--recovery","--public","--out"},false);
+            else args.allow({"--in","--recovery","--seed","--out"},false);
+            const auto& out=args.get("--out");
+            std::unique_ptr<VolatileDestination> output;
+            if(wrap)ensure_new(out);else output.reset(new VolatileDestination(out));
+            rxplatform::DmaWatch watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
+            SecretBytes recovery,in,seed,key;
+            recovery.value=read_file(args.get("--recovery"),cifra::pq::RECOVERY,check);
+            in.value=read_file(args.get("--in"),wrap?cifra::pq::MASTER:cifra::pq::WIRE,check);
+            if(wrap){
+                const auto public_key=read_file(args.get("--public"),cifra::pq::PUBLIC,check);
+                const auto blob=cifra::pq::wrap(in.value,recovery.value,public_key);
+                PendingFile file(out,blob.data(),blob.size(),check);file.publish();check();file.retain();
+            }else{
+                seed.value=read_file(args.get("--seed"),cifra::pq::SEED,check);
+                if(!cifra::pq::unwrap(in.value,recovery.value,seed.value,key.value)){
+                    std::cerr<<"Falha de autenticacao\n";return 2;
+                }
+                write_volatile(*output,key.value.data(),key.value.size(),check);
+            }
+            return 0;
+        }
         if(command=="authority-gen"){
             args.allow({"--secret-out","--public-out"},false);
             const auto& secret=args.get("--secret-out");const auto& pub=args.get("--public-out");
             if(secret==pub)throw std::invalid_argument("Use saidas separadas");
-            ensure_new(secret);ensure_new(pub);
+            VolatileDestination secret_destination(secret);ensure_new(pub);
             rxplatform::DmaWatch output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             auto keys=cifra::authority_generate();
             output_check();
-            PendingFile s(secret,keys.secret.data(),keys.secret.size(),output_check),p(pub,keys.pub.data(),keys.pub.size(),output_check);
+            VolatilePendingFile s(secret_destination,keys.secret.data(),keys.secret.size(),output_check);
+            PendingFile p(pub,keys.pub.data(),keys.pub.size(),output_check);
             s.publish();p.publish();s.retain();p.retain();
             std::cout<<"Autoridade criada. Mantenha a chave de assinatura fora do host de dados.\n";return 0;
         }
         if(command=="policy-sign"){
             args.allow({"--authority-key","--epoch","--out","--lanes"},false);ensure_new(args.get("--out"));
             rxplatform::DmaWatch output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             rxsecure::Array<uint8_t,32> seed;read_secret(args.get("--authority-key"),seed,"A chave Ed25519",output_check);
             uint64_t lanes=args.has("--lanes")?epoch_number(args.get("--lanes")):0;
@@ -287,7 +426,7 @@ static int run_main(int argc,char** argv){
         if(command=="security-init"){
             args.allow({"--authority-public","--policy","--pepper-fd"},false);
             rxplatform::DmaWatch output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             rxsecure::Array<uint8_t,32> pub;read_secret(args.get("--authority-public"),pub,"A chave publica",output_check);
             auto policy=cifra::Policy::parse(read_file(args.get("--policy"),cifra::POLICY_SIZE,output_check));
@@ -297,144 +436,325 @@ static int run_main(int argc,char** argv){
         if(command=="policy-advance"){
             args.allow({"--policy"},false);
             rxplatform::DmaWatch output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             auto policy=cifra::Policy::parse(read_file(args.get("--policy"),cifra::POLICY_SIZE,output_check));
             output_check();cifra::advance_policy(policy);std::cout<<"Piso de epoca avancado para "<<policy.epoch<<". Arquivos abaixo deste piso nao serao abertos.\n";return 0;
         }
+        if(command=="key-split"){
+            using namespace cifra::shares;
+            args.allow({"--key","--threshold","--shares","--out-prefix"},false);
+            const unsigned k=identifier(args.get("--threshold")),n=identifier(args.get("--shares"));
+            if(k<2||k>n||n>max_shares)throw std::invalid_argument("Use 2 <= limiar <= total <= 32");
+            const auto& prefix=args.get("--out-prefix");
+            if(prefix.empty())throw std::invalid_argument("Prefixo de saida vazio");
+            rxplatform::DmaWatch watch;
+            auto check=[&](){if(stopped.load())throw std::runtime_error("Operacao interrompida");watch.check();};
+            rxsecure::Array<uint8_t,key_size> original;
+            read_secret(args.get("--key"),original,"A chave",check);
+            SecretBytes coeff;coeff.value.resize((k-1)*key_size);
+            random_bytes(coeff.value.data(),coeff.value.size());
+            rxsecure::Array<uint8_t,wire_size> part{};
+            std::copy_n(reinterpret_cast<const uint8_t*>("RXSHARE1"),8,part.data());
+            part[8]=uint8_t(k);part[9]=uint8_t(n);
+            random_bytes(part.data()+12,16);
+            std::vector<std::unique_ptr<VolatileDestination>> destinations;
+            std::vector<std::unique_ptr<VolatilePendingFile>> staged;
+            for(unsigned i=1;i<=n;++i){
+                check();
+                part[10]=uint8_t(i);
+                for(size_t j=0;j<key_size;++j)part[meta_size+j]=eval(original[j],coeff.value.data(),k,j,part[10]);
+                destinations.emplace_back(new VolatileDestination(prefix+"."+std::to_string(i)+".rxshare"));
+                staged.emplace_back(new VolatilePendingFile(*destinations.back(),part.data(),part.size(),check));
+            }
+            for(auto& file:staged)file->publish();
+            check();
+            for(auto& file:staged)file->retain();
+            std::cout<<"Cotas geradas. Guarde em locais separados; a chave original nao foi alterada.\n";
+            return 0;
+        }
         if(command=="keygen"){
-            args.allow({"--in","--out"},false);ensure_new(args.get("--out"));
+            args.allow({"--in","--out"},false);VolatileDestination volatile_destination(args.get("--out"));
             rxplatform::DmaWatch output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             SecretBytes chosen;chosen.value=read_file(args.get("--in"),1280,output_check);
             if(chosen.value.empty())throw std::invalid_argument("A chave escolhida deve ter de 1 a 1280 bytes");
             cifra::Key key;std::copy(chosen.value.begin(),chosen.value.end(),key.begin());
-            cifra::remote::fill(key.data()+chosen.value.size(),key.size()-chosen.value.size(),&stopped,output_check);
-            if(stop_requested())return 130;
-            output_check();write_new(args.get("--out"),key.data(),key.size(),output_check);std::cout<<"Chave de 1280 bytes criada: entrada preservada + complemento aleatorio da API. Guarde este .bin completo.\n";return 0;
+            cifra::remote::fill(key.data()+chosen.value.size(),key.size()-chosen.value.size(),nullptr,output_check);
+            if(stopped)return 130;
+            output_check();write_volatile(volatile_destination,key.data(),key.size(),output_check);std::cout<<"Chave de 1280 bytes criada: entrada preservada + complemento aleatorio da API. Guarde este .bin completo.\n";return 0;
         }
         if(command=="ivgen"){
-            args.allow({"--out"},false);ensure_new(args.get("--out"));
+            args.allow({"--out"},false);VolatileDestination volatile_destination(args.get("--out"));
             rxplatform::DmaWatch output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
-            cifra::IV iv{};cifra::remote::fill(iv.data(),iv.size(),&stopped,output_check);
-            if(stop_requested())return 130;
-            output_check();write_new(args.get("--out"),iv.data(),iv.size(),output_check);std::cout<<"IV central de 1024 bytes criado; selecione-o ao derivar os IVs do dia.\n";return 0;
+            cifra::IV iv{};cifra::remote::fill(iv.data(),iv.size(),nullptr,output_check);
+            if(stopped)return 130;
+            output_check();write_volatile(volatile_destination,iv.data(),iv.size(),output_check);std::cout<<"IV central de 1024 bytes criado; selecione-o ao derivar os IVs do dia.\n";return 0;
+        }
+        if(command=="salt-enroll-counter"){
+            args.allow({"--previous"},false);
+            cifra::Access access;
+            cifra::tpm::enroll_protected_counter(access.pepper(),args.has("--previous")?args.get("--previous").c_str():nullptr);
+            std::cout<<"Estado do contador cadastrado.\n";return 0;
         }
         if(command=="saltgen"){
-            args.allow({"--out"},false);ensure_new(args.get("--out"));
+            args.allow({"--out"},false);VolatileDestination volatile_destination(args.get("--out"));
             rxplatform::DmaWatch output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
-            cifra::Salt salt{};cifra::remote::fill(salt.data(),salt.size(),&stopped,output_check);
-            if(stop_requested())return 130;
-            output_check();salt=cifra::hybrid_salt(salt,0,0,0,0,true);
-            output_check();write_new(args.get("--out"),salt.data(),salt.size(),output_check);std::cout<<"Seed de salt de 1280 bytes: API + CSPRNG local + BLAKE2b; use um salt novo por arquivo.\n";return 0;
+            cifra::Salt salt{};cifra::remote::fill(salt.data(),salt.size(),nullptr,output_check);
+            if(stopped)return 130;
+            output_check();cifra::Access access;
+            salt=cifra::hybrid_salt(salt,0,0,0,0,true,output_check,&access.pepper());
+            output_check();write_volatile(volatile_destination,salt.data(),salt.size(),output_check);std::cout<<"Seed de salt de 1280 bytes: API + CSPRNG local + BLAKE2b; use um salt novo por arquivo.\n";return 0;
         }
         if(command=="iv-derive"){
             args.allow({"--central-iv","--day","--group","--user","--out"},false);
-            ensure_new(args.get("--out"));
+            VolatileDestination volatile_destination(args.get("--out"));
             rxplatform::DmaWatch output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             cifra::IV central{};read_secret(args.get("--central-iv"),central,"O IV central",output_check);
             uint32_t day=cifra::parse_day(args.get("--day"));
             uint32_t group=identifier(args.get("--group")),user=identifier(args.get("--user"));
             std::cerr<<"Derivando a arvore diaria: central -> grupo -> usuario...\n";
             auto assignment=cifra::derive_user_iv(central,day,group,user);
-            if(stop_requested())return 130;
-            auto data=assignment.serialize();output_check();write_new(args.get("--out"),data.data(),data.size(),output_check);
-            std::cout<<"Ficha individual criada para "<<args.get("--day")<<", grupo "<<group<<", usuario "<<user<<".\n";return 0;
+            if(stopped)return 130;
+            auto data=assignment.serialize();output_check();write_volatile(volatile_destination,data.data(),data.size(),output_check);
+            std::cout<<"Ficha individual de IV criada.\n";return 0;
+        }
+        if(command=="iv-journal-migrate"){
+            args.allow({"--in","--out"},false);
+            rxplatform::DmaWatch output_watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            cifra::migrate_iv_journal(args.get("--in"),args.get("--out"),check);
+            std::cout<<"Diario migrado; preserve o legado fora de uso.\n";return 0;
+        }
+        if(command=="cost-init"||command=="cost-upgrade"||command=="cost-check"){
+            const bool init=command=="cost-init",upgrade=command=="cost-upgrade";
+            if(init)args.allow({"--key","--out","--passes"},false);
+            else if(upgrade)args.allow({"--in","--out","--passes"},false);
+            else args.allow({"--in","--key","--target-ms","--upgrade-out"},false);
+            if(!init&&!upgrade&&args.has("--upgrade-out")&&!args.has("--target-ms"))
+                throw std::invalid_argument("Informe --target-ms para atualizar durante a verificacao");
+            rxplatform::DmaWatch watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
+            const auto persist=[&](const std::string& path,const cifra::Bytes& bytes){
+                const auto slash=path.find_last_of('/');
+                const auto dir=slash==std::string::npos?std::string("."):slash==0?std::string("/"):path.substr(0,slash);
+                FD directory(::open(dir.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC));
+                PendingFile file(path,bytes.data(),bytes.size(),check);
+                file.publish();
+                if(::fsync(directory.value))throw std::runtime_error("Falha na sincronizacao do registro");
+                file.retain();
+            };
+            check();cifra::Access access;const auto epoch=access.policy().epoch;
+            if(init||upgrade){
+                const auto& out=args.get("--out");ensure_new(out);
+                const uint32_t passes=args.has("--passes")||upgrade?identifier(args.get("--passes")):4;
+                if(init){
+                    SecretBytes credential;credential.value=read_file(args.get("--key"),1280,check);
+                    persist(out,cifra::costs::create(credential.value,epoch,passes,access.pepper(),check));
+                }else{
+                    auto record=read_file(args.get("--in"),cifra::costs::MAX_RECORD,check);
+                    persist(out,cifra::costs::upgrade(record,epoch,passes,access.pepper(),check));
+                }
+                std::cout<<"Registro de verificacao criado.\n";return 0;
+            }
+            if(args.has("--upgrade-out"))ensure_new(args.get("--upgrade-out"));
+            const auto record=read_file(args.get("--in"),cifra::costs::MAX_RECORD,check);
+            const auto profile=cifra::costs::inspect(record,access.pepper());
+            SecretBytes credential;credential.value=read_file(args.get("--key"),1280,check);
+            cifra::timeguard::admit("credential-check",check,&access.pepper());
+            const auto start=std::chrono::steady_clock::now();
+            const bool migrate=args.has("--upgrade-out");
+            if(!cifra::costs::verify(record,credential.value,migrate?profile.epoch:epoch,access.pepper(),check)){
+                std::cerr<<"Falha de verificacao\n";return stopped?130:2;
+            }
+            if(args.has("--target-ms")){
+                const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now()-start).count();
+                const uint32_t passes=cifra::costs::recommend(profile.passes,uint64_t(std::max<int64_t>(1,elapsed)),
+                                                               epoch_number(args.get("--target-ms")));
+                if(migrate){
+                    if(epoch<=profile.epoch||passes<=profile.passes)
+                        throw std::runtime_error("Sem aumento validado de custo e epoca; registro anterior preservado");
+                    persist(args.get("--upgrade-out"),cifra::costs::upgrade(record,epoch,passes,access.pepper(),check));
+                }else std::cout<<"Passes sugeridos: "<<passes<<"\n";
+            }
+            std::cout<<"Credencial verificada.\n";return 0;
+        }
+        if(command=="pad-pack"||command=="pad-unpack"){
+            const bool pack=command=="pad-pack";
+            if(pack)args.allow({"--in","--key","--out","--bucket-mib"},false);
+            else args.allow({"--in","--key","--out"},false);
+            const auto& output=args.get("--out");ensure_new(output);
+            rxplatform::DmaWatch watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
+            SecretBytes key;
+            key.value=read_file(args.get("--key"),32,check);
+            const auto input=read_file(args.get("--in"),cifra::padding::MaxWire,check);
+            cifra::Bytes result;
+            if(pack){
+                size_t bucket=0;
+                if(args.has("--bucket-mib")){
+                    const auto requested=epoch_number(args.get("--bucket-mib"));
+                    if(requested>64)throw std::invalid_argument("Bucket fora da faixa 1–64 MiB");
+                    bucket=size_t(requested);
+                }
+                result=cifra::padding::pack(input,key.value,bucket);
+            }else if(!cifra::padding::unpack(input,key.value,result)){
+                std::cerr<<"Falha de autenticacao\n";return 2;
+            }
+            PendingFile f(output,result.data(),result.size(),check);
+            f.publish();check();f.retain();return 0;
+        }
+        if(command=="opaque-pack"||command=="opaque-unpack"){
+            const bool pack=command=="opaque-pack";
+            if(pack)args.allow({"--first","--first-key","--second","--second-key","--slot-capacity","--out"},false);
+            else args.allow({"--in","--key","--out"},false);
+            const auto& out=args.get("--out");
+            std::unique_ptr<VolatileDestination> destination;
+            if(pack)ensure_new(out);else destination.reset(new VolatileDestination(out));
+            rxplatform::DmaWatch watch;
+            auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
+            auto archive=[](const cifra::Bytes& v){
+                return v.size()>=cifra::HEADER_SIZE&&std::memcmp(v.data(),"RXCIFR1",7)==0&&(v[7]=='5'||v[7]=='6'||v[7]=='7');
+            };
+            check();cifra::Access access;
+            if(pack){
+                const auto capacity=epoch_number(args.get("--slot-capacity"));
+                if(capacity>cifra::opaque::MAX_CAPACITY)throw std::invalid_argument("Capacidade de slot excedida");
+                const auto a=read_file(args.get("--first"),size_t(capacity),check);
+                const auto b=read_file(args.get("--second"),size_t(capacity),check);
+                if(!archive(a)||!archive(b))throw std::invalid_argument("Informe dois arquivos RXCIFR15/16/17 ja cifrados");
+                SecretBytes ca,cb;
+                ca.value=read_file(args.get("--first-key"),1280,check);
+                cb.value=read_file(args.get("--second-key"),1280,check);
+                const auto volume=cifra::opaque::pack(a,ca.value,b,cb.value,size_t(capacity),access.pepper(),check);
+                PendingFile file(out,volume.data(),volume.size(),check);
+                file.publish();file.retain();
+                std::cout<<"Volume cifrado criado.\n";return 0;
+            }
+            const auto volume=read_file(args.get("--in"),cifra::MAX_PLAIN,check);
+            SecretBytes key,item;
+            key.value=read_file(args.get("--key"),1280,check);
+            if(!cifra::opaque::unpack(volume,key.value,access.pepper(),item.value,check)||!archive(item.value)){
+                std::cerr<<"Falha de autenticacao\n";return stopped?130:2;
+            }
+            write_volatile(*destination,item.value.data(),item.value.size(),check);
+            std::cout<<"Arquivo cifrado recuperado em ramfs.\n";return 0;
         }
         if(command=="seal"){
-            args.allow({"--in","--out","--key","--target-out","--iv-user","--iv-state","--salt","--block","--cover-wav"});
+            args.allow({"--in","--out","--key","--key-share","--target-out","--iv-user","--iv-state","--salt","--block","--cover-wav","--kdf-profile"});
+            const bool profile29=args.has("--kdf-profile");
+            if(profile29&&args.get("--kdf-profile")!="gpu-stream29")throw std::invalid_argument("Perfil KDF desconhecido");
             const auto& output=args.get("--out");const auto& target_path=args.get("--target-out");
             if(output==target_path)throw std::invalid_argument("Ciphertext e target precisam de arquivos separados");
             const auto& state_path=args.get("--iv-state");
-            for(const auto* name:{"--in","--out","--key","--target-out","--iv-user"})
+            for(const auto* name:{"--in","--out","--target-out","--iv-user"})
                 if(state_path==args.get(name))throw std::invalid_argument("O estado dos IVs precisa de um caminho separado");
+            if(args.has("--key")&&state_path==args.get("--key"))
+                throw std::invalid_argument("O diario nao pode ser a chave");
+            for(const auto& part:args.share_paths)if(state_path==part)
+                throw std::invalid_argument("O diario nao pode ser uma cota");
             for(const auto* name:{"--salt","--block","--cover-wav"})
                 if(args.has(name)&&state_path==args.get(name))throw std::invalid_argument("O estado dos IVs precisa de um caminho separado");
-            ensure_new(output);ensure_new(target_path);
+            ensure_new(output);VolatileDestination target_destination(target_path);
             rxplatform::DmaWatch output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch.check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             cifra::Access access;
             auto assignment=cifra::IvAssignment::parse(read_file(args.get("--iv-user"),cifra::IV_ASSIGNMENT_SIZE,output_check));
-            cifra::Envelope e;Secrets s;read_secret(args.get("--key"),s.key,"A chave",output_check);
+            cifra::Envelope e;e.gpu_stream29=profile29;Secrets s;read_operation_key(args,s.key,output_check);
+            if(args.has("--salt"))read_secret(args.get("--salt"),e.salt,"O salt",output_check);
+            else cifra::remote::fill(e.salt.data(),e.salt.size(),nullptr,output_check);
+            if(args.has("--block")){SecretBytes b;b.value=read_file(args.get("--block"),cifra::MAX_PLAIN,output_check);cifra::Bytes transcript{'R','X','C','/','C','H','A','L','L','E','N','G','E','/','v','1','6'};
+                transcript.insert(transcript.end(),b.value.begin(),b.value.end());
+                auto expanded=cifra::blake_long(transcript.data(),transcript.size(),e.challenge.size());
+                std::copy(expanded.begin(),expanded.end(),e.challenge.begin());}
+            else random_bytes(e.challenge.data(),e.challenge.size());
             SecretBytes plain;plain.value=read_file(args.get("--in"),cifra::MAX_PLAIN,output_check);
             const size_t padded_size=cifra::padding::size_for(plain.value.size(),cifra::MAX_PLAIN);
             cifra::Bytes cover;
             if(args.has("--cover-wav")){
                 cover=read_file(args.get("--cover-wav"),cifra::wav::max_cover,output_check);
-                cifra::wav::require_capacity(cover,padded_size+cifra::HEADER_SIZE+48,output_check);
+                cifra::wav::require_capacity(cover,padded_size+cifra::HEADER_SIZE+32,output_check);
             }
-            if(args.has("--salt"))read_secret(args.get("--salt"),e.salt,"O salt",output_check);
-            else cifra::remote::fill(e.salt.data(),e.salt.size(),&stopped,output_check);
-            if(args.has("--block")){SecretBytes b;b.value=read_file(args.get("--block"),cifra::MAX_PLAIN,output_check);e.challenge=cifra::hash("RXC/CHALLENGE/v15",b.value.data(),b.value.size());}
-            else random_bytes(e.challenge.data(),e.challenge.size());
             {
-                rxsecure::Array<uint8_t,cifra::padding::block_size> random_padding;
-                cifra::remote::fill(random_padding.data(),random_padding.size(),&stopped,output_check);
+                rxsecure::Array<uint8_t,cifra::padding::block_size> padding_source;
+                cifra::remote::fill(padding_source.data(),padding_source.size(),nullptr,output_check);
                 output_check();
-                cifra::padding::append(plain.value,random_padding.data(),random_padding.size(),cifra::MAX_PLAIN);
+                cifra::padding::append(plain.value,padding_source.data(),padding_source.size(),cifra::MAX_PLAIN);
                 e.padded=true;
             }
-            if(stop_requested())return 130;
+            if(stopped)return 130;
             output_check();
+            std::array<uint8_t,RX_SALT_VM_ID_BYTES> before{},after{};
+            const int generation=rx_salt_generation_id(before.data());
+            if(generation!=0&&generation!=1)throw std::runtime_error("Geracao da VM nao verificada");
             uint32_t sequence=cifra::reserve_sequence(state_path,assignment,output_check);
-            std::cerr<<"IV reservado (contador "<<sequence<<") -> chave + salt -> BLAKE2b/H' -> XOR -> RandomX -> target -> CTR...\n";
-            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,args.portable);
-            if(stop_requested())return 130;
+            std::cerr<<"IV reservado. Cifrando arquivo...\n";
+            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,true,output_check);
+            if(stopped)return 130;
             output_check();
             auto encoded=e.serialize();
             if(!cover.empty())
                 encoded=cifra::wav::pack(std::move(cover),encoded,s.key,s.target,access.pepper(),output_check);
-            PendingFile target_file(target_path,s.target.data(),s.target.size(),output_check);
+            VolatilePendingFile target_file(target_destination,s.target.data(),s.target.size(),output_check);
             PendingFile cipher_file(output,encoded.data(),encoded.size(),output_check);
-            if(stop_requested())return 130;
-            target_file.publish();cipher_file.publish();output_check();target_file.retain();cipher_file.retain();
+            if(stopped)return 130;
+            if(rx_salt_generation_id(after.data())!=generation || before!=after)
+                throw std::runtime_error("Geracao mudou; publicacao recusada");
+            target_file.publish();cipher_file.publish();
+            if(rx_salt_generation_id(after.data())!=generation || before!=after)
+                throw std::runtime_error("Geracao mudou; publicacao nao confirmada");
+            target_file.retain();cipher_file.retain();
             std::cout<<"Arquivo cifrado criado. Target secreto salvo separadamente.\n";return 0;
         }
         if(command=="info"||command=="unlock"){
             if(command=="info")args.allow({"--in"},false);
-            else args.allow({"--in","--out","--key","--target"});
+            else args.allow({"--in","--out","--key","--key-share","--target"});
             std::unique_ptr<rxplatform::DmaWatch> output_watch;
-            auto output_check=[&](){if(stop_requested())throw std::runtime_error("Operacao interrompida");output_watch->check();};
+            auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch->check();};
             if(command=="unlock"){output_watch.reset(new rxplatform::DmaWatch());output_check();}
             Secrets s;
+            std::unique_ptr<VolatileDestination> plain_destination;
             if(command=="unlock"){
-                ensure_new(args.get("--out"));
-                read_secret(args.get("--key"),s.key,"A chave",output_check);
+                plain_destination.reset(new VolatileDestination(args.get("--out")));
+                read_operation_key(args,s.key,output_check);
                 read_secret(args.get("--target"),s.target,"O target",output_check);
             }
             if(command=="info"){
-                auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_ENVELOPE));
-                std::cout<<"Formato: "<<container_format<<"\nCifra: "<<cipher_version<<", estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; AES-256-GCM externo\nEpoca declarada: "<<e.policy.epoch<<(e.padded?"\nBytes com padding: ":"\nBytes originais: ")<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
+                const auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_ENVELOPE));
+                std::cout<<"Formato: RXCIFR"<<e.version<<"\nCifra: v0.17, estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; "<<(e.version!=cifra::FORMAT_VERSION?"ChaCha20 + HMAC-SHA512/256 externo":"AES-256-GCM externo")<<"\nEpoca declarada: "<<e.policy.epoch<<(e.padded?"\nBytes com padding: ":"\nBytes originais: ")<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
             }
-            if(stop_requested())return 130;
+            if(stopped)return 130;
             cifra::Access access;SecretBytes plain;
-            auto e=[&](){
+            const auto e=[&](){
                 auto input=read_file(args.get("--in"),cifra::MAX_ENVELOPE,output_check);
                 if(cifra::wav::is_riff(input))
                     return cifra::Envelope::parse(cifra::wav::unpack(input,s.key,s.target,access.pepper(),output_check));
                 return cifra::Envelope::parse(input);
             }();
-            if(!cifra::unlock(e,s.key,s.target,plain.value,access,args.portable)){
-                std::cerr<<"Falha de autenticacao\n";return stop_requested()?130:2;
+            if(!cifra::unlock(e,s.key,s.target,plain.value,access,true,output_check)){
+                std::cerr<<"Falha de autenticacao\n";return stopped?130:2;
             }
-            if(stop_requested())return 130;
+            if(stopped)return 130;
             output_check();
-            PendingFile plain_file(args.get("--out"),plain.value.data(),plain.value.size(),output_check);
-            plain_file.publish();output_check();plain_file.retain();
-            std::cout<<"DESCRIPTOGRAFADO: "<<args.get("--out")<<"\n";return 0;
+            VolatilePendingFile plain_file(*plain_destination,plain.value.data(),plain.value.size(),output_check);
+            plain_file.publish();plain_file.retain();
+            std::cout<<"DESCRIPTOGRAFADO em ramfs.\n";return 0;
         }
         throw std::invalid_argument("Comando desconhecido; use --help");
+    }catch(const cifra::output::VolatileOutputError& ex) {
+        std::cerr<<"Erro: "<<ex.what()<<"\n";return stopped?130:1;
     }catch(const std::exception& ex){
-        if(argc>1&&std::string(argv[1])=="unlock"){std::cerr<<"Falha de autenticacao\n";return stop_requested()?130:2;}
-        std::cerr<<"Erro: "<<ex.what()<<"\n";return stop_requested()?130:1;
+        if(argc>1&&(std::string(argv[1])=="unlock"||(std::string(argv[1])=="opaque-unpack"||std::string(argv[1])=="pq-key-unwrap"))){std::cerr<<"Falha de autenticacao\n";return stopped?130:2;}
+        std::cerr<<"Erro: "<<ex.what()<<"\n";return stopped?130:1;
     }
 }
 
@@ -445,28 +765,53 @@ int main(int argc,char** argv){
     if(rx_security_disable_dumps()){
         std::cerr<<"Erro: "<<rx_security_error()<<'\n';return 1;
     }
+    if(!cifra::integrity::verify_before_secret()){
+        // Fail before secrets exist. No signal, dump or cleanup bypass.
+        std::cerr<<"Erro: integridade do executavel nao verificada\n";return 74;
+    }
     // Help/version contain no secrets and remain available to diagnose setup.
-    if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"||std::string(argv[1])=="--version")
+    if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"||std::string(argv[1])=="--version"||std::string(argv[1])=="--platform-check"||std::string(argv[1])=="--attestation-check"||std::string(argv[1])=="--cet-check"||std::string(argv[1])=="--roughtime-check")
         return run_main(argc,argv);
     try {
-        if(argc>1&&std::string(argv[1])=="--prepare-sleep"){
+        if(std::string(argv[1])=="--prepare-sleep"){
             if(argc!=3)throw std::invalid_argument("Uso: randomx-cifra --prepare-sleep PID");
-            auto pid=epoch_number(argv[2]);
-            if(pid>INT32_MAX)throw std::invalid_argument("PID invalido");
-            cifra::power::request_cleanup(static_cast<pid_t>(pid));
-            std::cout<<"Limpeza confirmada; a operacao nao sera retomada.\n";
-            return 0;
+            const auto id=epoch_number(argv[2]);
+            if(id>INT32_MAX)throw std::invalid_argument("PID invalido");
+            cifra::power::request_cleanup(static_cast<pid_t>(id));
+            std::cout<<"Limpeza confirmada; a operacao nao sera retomada.\n";return 0;
         }
+        cifra::cet::require_locked_shadow_stack();
+        cifra::swapguard::require_no_swap();
+        const auto platform=cifra::platform::inspect();
+        const bool guest=platform==cifra::platform::Status::AdvertisedGuest;
+        if(!guest&&platform!=cifra::platform::Status::Admitted)
+            throw std::runtime_error(cifra::platform::description(platform));
+        cifra::snp::require_debug_clear();
+        rxargon::require_indirect_branch_mitigation();
+        rxargon::require_branch_history_policy();
         rxsecure::require();
-        std::unique_ptr<cifra::power::Guard> power;
-        if(std::string(argv[1])!="info") power.reset(new cifra::power::Guard(cifra::power::cancelled()));
+        if(guest)cifra::snp::require_guest();
+        else {
+            if(cifra::snp::guest_policy_installed())
+                throw std::runtime_error("Politica provisionada exige convidado SEV-SNP atestado");
+            cifra::memenc::require_active();
+        }
+        cifra::cet::SignalStack main_signals;
+        cifra::cet::install_cancellation(interrupt);
+        cifra::power::Guard power_operation(stopped);
         int result=1;
-        rxsecure::Thread operation([&](){result=run_main(argc,argv);},2*1024*1024);
+        rxsecure::Thread operation([&](){
+            cifra::cet::require_locked_shadow_stack();
+            cifra::swapguard::require_no_swap();
+            cifra::cet::SignalStack operation_signals;
+            cifra::snp::require_debug_clear();
+            result=run_main(argc,argv);
+        },2*1024*1024);
         operation.join();
-        if(power)power->finish_after_cleanup();
+        power_operation.finish_after_cleanup();
         return result;
     } catch(const std::exception& ex) {
-        if(argc>1&&std::string(argv[1])=="unlock"){std::cerr<<"Falha de autenticacao\n";return 2;}
+        if(argc>1&&(std::string(argv[1])=="unlock"||(std::string(argv[1])=="opaque-unpack"||std::string(argv[1])=="pq-key-unwrap"))){std::cerr<<"Falha de autenticacao\n";return 2;}
         std::cerr<<"Erro: "<<ex.what()<<"\n";return 1;
     }
 }

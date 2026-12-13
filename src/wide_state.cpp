@@ -1,6 +1,7 @@
 #include "wide_state.hpp"
 #include "argon2id_hash.hpp"
 #include "randomx.h"
+#include "blake2/blake2.h"
 #include <algorithm>
 #include <cstring>
 #include <memory>
@@ -58,6 +59,27 @@ State argon(const State& input,const char* domain,const void* context,size_t siz
         SecretBytes bytes;prefix(bytes,round,context,size);append(bytes.value,right,HALF_BYTES);
         rxargon::derive(bytes.value.data(),bytes.value.size(),reinterpret_cast<const uint8_t*>(domain),
                         std::strlen(domain),out,HALF_BYTES,memory,passes,lanes);
+    });
+}
+State argon_v16(const State& input,const uint8_t* salt,size_t salt_size,const void* context,size_t size,
+                bool inverse,uint32_t memory,uint32_t passes,uint32_t lanes){
+    if((!context&&size)||!salt||salt_size<32||salt_size>UINT32_MAX||size>UINT32_MAX-HALF_BYTES-12)
+        throw std::invalid_argument("Contexto de estado Argon2id v16 invalido");
+    return permute(input,inverse,[&](unsigned round,const uint8_t* right,uint8_t* out){
+        SecretBytes info,bytes;
+        const char label[]="RXC/ARGON/SALT/v16";
+        append(info.value,label,sizeof(label));le(info.value,round,4);
+        le(info.value,salt_size,8);append(info.value,salt,salt_size);
+        Secret<64> round_salt,root;
+        if(blake2b(round_salt.value.data(),64,info.value.data(),info.value.size(),nullptr,0))
+            throw std::runtime_error("Falha de salt Argon2id v16");
+        prefix(bytes,round,context,size);append(bytes.value,right,HALF_BYTES);
+        rxargon::derive(bytes.value.data(),bytes.value.size(),round_salt.value.data(),64,
+                       root.value.data(),64,memory,passes,lanes);
+        const char expand[]="RXC/ARGON/ROUND-EXPAND/v16";
+        SecretBytes seed;append(seed.value,expand,sizeof(expand));append(seed.value,root.value.data(),64);
+        if(blake2b_long(out,HALF_BYTES,seed.value.data(),seed.value.size()))
+            throw std::runtime_error("Falha de expansao Argon2id v16");
     });
 }
 State randomx(const State& input,const void* context,size_t size,bool portable,bool inverse){

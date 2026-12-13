@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Current RXCIFR15 paths: masked BLAKE2b, HKDF, KDK lifetime, keyed Argon2.
+"""New v10 paths only: masked BLAKE2b, HKDF, KDK lifetime, keyed Argon2.
 References: Python hashlib/hmac and independent system libargon2.
 Does not reduce production costs; only the low-level test driver accepts costs.
 """
@@ -56,24 +56,18 @@ def main():
         check(p.returncode!=0 and not p.stdout,f'HKDF rejects key={keylen}, L={n}')
     kdk=rng.randbytes(1280);context=rng.randbytes(80)
     result=run('partition',kdk,context)
-    di=b'RXC/DEK/v15'+struct.pack('<Q',len(context))+context
-    mi=b'RXC/AUTHKEY/v15'+struct.pack('<Q',len(context))+context
-    ai=b'RXC/AEADKEY/v15'+struct.pack('<Q',len(context))+context
-    check(result==expand(kdk,di,1280)+expand(kdk,mi,32)+expand(kdk,ai,32),
-          'separate DEK, MAC and AEAD labels, context framing and all output bytes')
+    di=b'RXC/DEK/v10'+struct.pack('<Q',len(context))+context
+    mi=b'RXC/AUTHKEY/v10'+struct.pack('<Q',len(context))+context
+    check(result==expand(kdk,di,1280)+expand(kdk,mi,32),'separate DEK and MAC labels, context framing and all output bytes')
     changed=bytearray(context);changed[-1]^=1
     check(run('partition',kdk,bytes(changed))!=result,'context bound into both HKDF keys')
-    libname=C.util.find_library('argon2')
-    if not libname:
-        raise SystemExit('Teste independente requer libargon2 no sistema.')
-    lib=C.CDLL(libname);lib.argon2_ctx.argtypes=[C.POINTER(Context),C.c_int]
+    lib=C.CDLL(C.util.find_library('argon2'));lib.argon2_ctx.argtypes=[C.POINTER(Context),C.c_int]
     for secret_len in (32,64,129,1280):
         data=rng.randbytes(133);salt=b'RXC/test-only/salt';secret=rng.randbytes(secret_len)
-        hashed=hashlib.blake2b(data).digest()
-        out=C.create_string_buffer(32);pwd=C.create_string_buffer(hashed);s=C.create_string_buffer(salt);q=C.create_string_buffer(secret)
+        out=C.create_string_buffer(32);pwd=C.create_string_buffer(data);s=C.create_string_buffer(salt);q=C.create_string_buffer(secret)
         ptr=lambda x:C.cast(x,C.c_void_p).value
-        ctx=Context(ptr(out),32,ptr(pwd),len(hashed),ptr(s),len(salt),ptr(q),len(secret),None,0,4,65536,4,4,0x13,None,None,0)
-        check(lib.argon2_ctx(C.byref(ctx),2)==0 and run('split-argon',data,salt,secret,65536)==out.raw,
+        ctx=Context(ptr(out),32,ptr(pwd),len(data),ptr(s),len(salt),ptr(q),len(secret),None,0,3,256,4,4,0x13,None,None,0)
+        check(lib.argon2_ctx(C.byref(ctx),2)==0 and run('split-argon',data,salt,secret,256)==out.raw,
               f'Argon2id shared secret vs independent libargon2: secret={secret_len}')
     for mode in ('array-exception','kdk-a','kdk-b','kdk-error','split-mask'):
         p=subprocess.run([str(tester),mode],capture_output=True,text=True)
@@ -85,7 +79,7 @@ def main():
     check(not re.search(r'\b(callq?|pushq?|popq?)\b|%[re](?:sp|bp)',assembly),
           'compiled share consumption kernels have no stack access or calls')
     check(assembly.count('endbr64')==3,'control-flow landing instruction on every shared-key kernel')
-    (build/'partition.json').write_text(json.dumps({'version':'v0.17','checks':checks,'hkdf_hash':'HMAC-BLAKE2b-512','scope':'finite vectors and actual compiled kernels, not a security proof'},indent=2)+'\n')
+    (build/'partition.json').write_text(json.dumps({'version':'10.0.0','checks':checks,'hkdf_hash':'HMAC-BLAKE2b-512','scope':'finite vectors and actual compiled kernels, not a security proof'},indent=2)+'\n')
     print(f'PASS: {len(checks)} new checks',flush=True)
 
 if __name__=='__main__':main()

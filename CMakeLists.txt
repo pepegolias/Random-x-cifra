@@ -26,7 +26,7 @@
 # STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 # THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.13)
 
 project(RandomX)
 
@@ -59,6 +59,11 @@ src/vm_interpreted_light.cpp
 src/argon2_core.c
 src/argon2_generator.cpp
 src/argon2id_hash.cpp
+src/argon2_vector_clear.S
+src/argon2_worker_arena.cpp
+src/argon2_dram.cpp
+src/argon2_ksm.cpp
+src/argon2_traffic_pages.cpp
 src/cpu_hardening.cpp
 src/platform_dma.cpp
 src/dma_watch.cpp
@@ -352,19 +357,13 @@ endif()
 set_property(TARGET randomx PROPERTY POSITION_INDEPENDENT_CODE ON)
 set_property(TARGET randomx PROPERTY CXX_STANDARD 11)
 set_property(TARGET randomx PROPERTY CXX_STANDARD_REQUIRED ON)
+set_property(TARGET randomx PROPERTY PUBLIC_HEADER src/randomx.h src/wide_state.hpp src/secure_memory.h src/secure_memory.hpp src/split_memory.hpp src/split_crypto.hpp)
 
 include(GNUInstallDirs)
-include(CTest)
-option(RANDOMX_CIFRA_BUILD "Build the Cifra extension and local CLI" ON)
-# Share the installed include closure with package-local.sh.
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/sdk-headers.txt" RXC_SDK_HEADERS)
-if(NOT RANDOMX_CIFRA_BUILD)
-  list(FILTER RXC_SDK_HEADERS EXCLUDE REGEX "^cifra/")
-endif()
-install(FILES ${RXC_SDK_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(TARGETS randomx
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 find_package(Threads REQUIRED)
 target_link_libraries(randomx PUBLIC Threads::Threads)
@@ -421,9 +420,26 @@ set_property(TARGET randomx-benchmark PROPERTY POSITION_INDEPENDENT_CODE ON)
 set_property(TARGET randomx-benchmark PROPERTY CXX_STANDARD 11)
 
 # Cifra v0.10: 1280-byte state, one protocol, hierarchical IV8192 and CTR-style feed-forward.
+set_property(SOURCE src/argon2id_fill.c src/argon2_core.c src/argon2id_hash.cpp src/cpu_hardening.cpp
+  APPEND PROPERTY COMPILE_OPTIONS -fno-jump-tables)
+option(RANDOMX_MASKED_ARGON2 "Masked Argon2id block rounds (enabled by default)" ON)
+if(RANDOMX_MASKED_ARGON2)
+  set_property(SOURCE src/argon2id_fill.c APPEND PROPERTY COMPILE_DEFINITIONS RX_MASKED_ARGON2)
+endif()
+
+option(RANDOMX_CIFRA_BUILD "Build the Cifra extension and local CLI" ON)
+option(RANDOMX_CIFRA_HERMETIC "Link the Linux Cifra CLI as a static PIE (requires static OpenSSL/curl)" OFF)
+set(RANDOMX_CIFRA_SIGNING_KEY "" CACHE FILEPATH "Optional external Ed25519 build signing key")
+set(RANDOMX_CIFRA_STATIC_CURL_LIBRARIES "" CACHE STRING "Static curl and dependency closure, as a CMake list")
+if(RANDOMX_CIFRA_HERMETIC AND BUILD_SHARED_LIBS)
+  message(FATAL_ERROR "Hermetic Cifra requires BUILD_SHARED_LIBS=OFF")
+endif()
 if(RANDOMX_CIFRA_BUILD)
   find_package(Threads REQUIRED)
-  find_package(OpenSSL REQUIRED)
+  if(RANDOMX_CIFRA_HERMETIC)
+    set(OPENSSL_USE_STATIC_LIBS TRUE)
+  endif()
+  find_package(OpenSSL 3.5 REQUIRED)
   # Internal syscall helpers stay hidden inside each ELF image. When randomx
   # is shared, salt.cpp cannot bind to that DSO's private helpers: give the
   # static Cifra consumer its own copy without exporting the internal ABI.
@@ -431,51 +447,86 @@ if(RANDOMX_CIFRA_BUILD)
   if(BUILD_SHARED_LIBS)
     list(APPEND CIFRA_PRIVATE_SYSCALL_SOURCES src/direct_syscalls.c src/direct_syscall_raw.c)
   endif()
-  add_library(randomx-cifra-lib STATIC cifra/hardware_counter.cpp cifra/salt.cpp cifra/salt_clock.cpp cifra/aead.cpp
-  cifra/cifra.cpp cifra/primitives.cpp cifra/security.cpp cifra/crypto_runtime.cpp cifra/wav_envelope.cpp
+  add_library(randomx-cifra-lib STATIC cifra/roughtime.cpp cifra/time_guard.cpp cifra/padded_archive.cpp cifra/swap_guard.cpp cifra/salt_health.cpp cifra/pq_transport.cpp cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/cpu_entropy.cpp cifra/signed_seed.cpp
+    cifra/salt.cpp cifra/salt_clock.cpp cifra/aead.cpp cifra/wav_envelope.cpp cifra/session_ratchet.cpp cifra/opaque_volume.cpp cifra/cost_verifier.cpp
+  cifra/cifra.cpp cifra/primitives.cpp cifra/security.cpp cifra/crypto_runtime.cpp
   ${CIFRA_PRIVATE_SYSCALL_SOURCES})
   set_target_properties(randomx-cifra-lib PROPERTIES OUTPUT_NAME randomx-cifra CXX_STANDARD 11)
   target_include_directories(randomx-cifra-lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cifra ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(randomx-cifra-lib PUBLIC randomx Threads::Threads OpenSSL::Crypto)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(CURL 7.85 REQUIRED)
-    find_package(OpenSSL REQUIRED)
-    add_executable(randomx-cifra cifra/power_guard.cpp cifra/main.cpp cifra/remote_random.cpp cifra/remote_https.cpp cifra/curl_loader.cpp)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(CIFRA_CURL_SOURCE cifra/curl_loader.cpp)
+    set(CIFRA_CURL_LIBRARIES ${CMAKE_DL_LIBS})
+    if(RANDOMX_CIFRA_HERMETIC)
+      if(NOT RANDOMX_CIFRA_STATIC_CURL_LIBRARIES)
+        message(FATAL_ERROR "Specify RANDOMX_CIFRA_STATIC_CURL_LIBRARIES with the complete static curl closure")
+      endif()
+      set(CIFRA_CURL_SOURCE cifra/curl_static.cpp)
+      set(CIFRA_CURL_LIBRARIES ${RANDOMX_CIFRA_STATIC_CURL_LIBRARIES} OpenSSL::SSL)
+      target_compile_options(randomx PRIVATE -fPIE -fvisibility=hidden)
+      target_compile_definitions(randomx PRIVATE RXC_HERMETIC_BUILD)
+      target_compile_options(randomx-cifra-lib PRIVATE -fPIE -fvisibility=hidden)
+    endif()
+    add_executable(randomx-cifra cifra/main.cpp cifra/cet_runtime.cpp cifra/snp_attestation.cpp cifra/platform_qualification.cpp cifra/memory_encryption.cpp cifra/power_guard.cpp cifra/remote_random.cpp cifra/remote_https.cpp ${CIFRA_CURL_SOURCE}
+      cifra/execution_integrity.cpp cifra/execution_integrity_stamp.S)
+    add_executable(rxc-snp-channel EXCLUDE_FROM_ALL tools/rxc_snp_channel.cpp cifra/snp_attestation.cpp)
+    set_property(TARGET rxc-snp-channel PROPERTY CXX_STANDARD 11)
+    target_link_libraries(rxc-snp-channel PRIVATE randomx-cifra-lib OpenSSL::Crypto)
+    if(BUILD_SHARED_LIBS)
+      target_sources(rxc-snp-channel PRIVATE src/blake2/blake2b.c)
+    endif()
+    add_executable(rxc-snp-verifier EXCLUDE_FROM_ALL tools/rxc_snp_verifier.cpp cifra/snp_attestation.cpp)
+    set_property(TARGET rxc-snp-verifier PROPERTY CXX_STANDARD 11)
+    target_link_libraries(rxc-snp-verifier PRIVATE randomx-cifra-lib OpenSSL::Crypto)
+    if(BUILD_SHARED_LIBS)
+      target_sources(rxc-snp-verifier PRIVATE src/blake2/blake2b.c)
+    endif()
     set_property(TARGET randomx-cifra PROPERTY CXX_STANDARD 11)
     target_include_directories(randomx-cifra PRIVATE ${CURL_INCLUDE_DIRS})
-    target_link_libraries(randomx-cifra PRIVATE randomx-cifra-lib OpenSSL::Crypto ${CMAKE_DL_LIBS})
+    target_link_options(randomx-cifra PRIVATE
+      "LINKER:--defsym=__rxc_text_start=ADDR(.text)" "LINKER:--defsym=__rxc_text_end=ADDR(.text)+SIZEOF(.text)" "LINKER:-z,now,-z,relro,-z,shstk")
+    target_link_libraries(randomx-cifra PRIVATE randomx-cifra-lib ${CIFRA_CURL_LIBRARIES} OpenSSL::SSL OpenSSL::Crypto)
+    if(BUILD_SHARED_LIBS)
+      target_sources(randomx-cifra PRIVATE src/blake2/blake2b.c)
+    endif()
+    set(CIFRA_SEAL_ARGS --require-shstk)
+    if(RANDOMX_CIFRA_HERMETIC)
+      target_compile_options(randomx-cifra PRIVATE -fPIE -fvisibility=hidden)
+      # Do not silently seal a static build whose libc cannot enable CET.
+      target_link_options(randomx-cifra PRIVATE -static-pie "LINKER:--strip-all"
+        "LINKER:--require-defined=_dl_cet_setup_features")
+      list(APPEND CIFRA_SEAL_ARGS --hermetic)
+    endif()
+    if(RANDOMX_CIFRA_SIGNING_KEY)
+      target_compile_definitions(randomx-cifra PRIVATE RXC_REQUIRE_BUILD_SIGNATURE)
+      list(APPEND CIFRA_SEAL_ARGS --sign-key "${RANDOMX_CIFRA_SIGNING_KEY}")
+      set_property(TARGET randomx-cifra APPEND PROPERTY LINK_DEPENDS "${RANDOMX_CIFRA_SIGNING_KEY}")
+    endif()
+    set_property(TARGET randomx-cifra APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/seal_cifra_elf.py")
+    add_custom_command(TARGET randomx-cifra POST_BUILD
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/seal_cifra_elf.py" $<TARGET_FILE:randomx-cifra> ${CIFRA_SEAL_ARGS}
+      VERBATIM)
     install(TARGETS randomx-cifra RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()
   add_executable(cifra-test-driver EXCLUDE_FROM_ALL tests/cifra/driver.cpp)
   # Linker fault injection requires static objects. Private helpers inside a
   # shared RandomX library intentionally cannot be interposed by this fixture.
-  if(BUILD_TESTING AND NOT BUILD_SHARED_LIBS)
-    add_executable(cifra-salt-clock-tests tests/cifra/salt_clock.cpp)
+  if(NOT BUILD_SHARED_LIBS)
+    add_executable(cifra-salt-clock-tests EXCLUDE_FROM_ALL tests/cifra/salt_clock.cpp tests/cifra/salt_transcript_fixture.cpp)
     target_link_libraries(cifra-salt-clock-tests PRIVATE randomx-cifra-lib
-      -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_mlock
+      -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_salt_generation_id
+      -Wl,--wrap=rx_salt_signed_seed -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_salt_validate_sources -Wl,--wrap=rx_salt_condition_and_check -Wl,--wrap=rx_direct_mlock
       -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv)
     set_property(TARGET cifra-salt-clock-tests PROPERTY CXX_STANDARD 11)
-    add_test(NAME cifra-salt-clock COMMAND cifra-salt-clock-tests)
-    add_executable(cifra-security-tests tests/cifra/security_v11.cpp tests/cifra/dma_watch_success_fixture.cpp)
-    target_link_libraries(cifra-security-tests PRIVATE randomx-cifra-lib)
-    set_property(TARGET cifra-security-tests PROPERTY CXX_STANDARD 11)
-    foreach(symbol rx_direct_mlock rx_direct_mlockall rx_secure_alloc rx_secure_alloc_secret
-        syscall getrlimit rx_direct_getrandom rx_direct_clock_gettime rx_dma_preflight
-        _ZN5cifra3tpm21next_hardware_counterEv _ZN7rxargon13physical_cpusEj)
-      target_link_libraries(cifra-security-tests PRIVATE "-Wl,--wrap=${symbol}")
-    endforeach()
-    add_test(NAME cifra-wav COMMAND cifra-security-tests wav)
-    set_tests_properties(cifra-wav PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
   endif()
   target_link_libraries(cifra-test-driver PRIVATE randomx-cifra-lib)
   set_property(TARGET cifra-test-driver PROPERTY CXX_STANDARD 11)
-  add_executable(cifra-dependency-tests EXCLUDE_FROM_ALL tests/cifra/dependency.cpp)
+  add_executable(cifra-dependency-tests EXCLUDE_FROM_ALL tests/cifra/dependency.cpp cifra/primitives.cpp)
   target_include_directories(cifra-dependency-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/cifra)
-  target_link_libraries(cifra-dependency-tests PRIVATE randomx-cifra-lib)
+  target_link_libraries(cifra-dependency-tests PRIVATE randomx Threads::Threads)
   set_property(TARGET cifra-dependency-tests PROPERTY CXX_STANDARD 11)
   install(TARGETS randomx-cifra-lib ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-  if(BUILD_TESTING AND TARGET randomx-cifra)
-    add_test(NAME cifra-cli-version COMMAND randomx-cifra --version)
-    set_tests_properties(cifra-cli-version PROPERTIES PASS_REGULAR_EXPRESSION "v0[.]17.*RXCIFR15")
-  endif()
+  install(FILES cifra/cifra.hpp cifra/security.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()

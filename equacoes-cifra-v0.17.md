@@ -1,5 +1,9 @@
 # RandomX-Cifra v0.17: equações da versão 15
 
+Na ponta reconciliada, a [adenda de reconciliação](EQUACOES-RECONCILIACAO.md)
+prevalece sobre as descrições anteriores para o salt v3, a renovação
+em duas pontas, a barreira temporal e o recibo SNP.
+
 Implementação correspondente: **RandomX-Cifra 13.0.0-candidate**.  
 Contêiner: **RXCIFR15**.
 
@@ -651,7 +655,7 @@ S tem 1280 bytes, mas NÃO é serializado em claro. R é a entrada de 1280 bytes
 
 D = ASCII("RXC/SALT/storage/v1") || 00 ao selar; saltgen usa "RXC/SALT/file/v1".
 C = LE32(data) || LE32(grupo) || LE32(usuario) || LE32(sequencia); saltgen usa zeros.
-D || R || O || C é o prefixo de M. A regra vigente completa inclui TPM2 e duas amostras da #39.R3, na adenda abaixo; a derivação só com o prefixo é histórica.
+S = concatenação, i=0..19, de BLAKE2b-512(D || R || O || C || LE32(i)).
 
 KEK = primeiros 32 bytes de HMAC-BLAKE2b(pepper, ASCII("RXC/SALT-WRAP/KEK/v15")).
 W_s = AES-256-KW(KEK, S), com IV padrão do AES Key Wrap e saída de 1288 bytes.
@@ -688,34 +692,14 @@ Toda entrada password X e pre-digerida: X_h=BLAKE2b-512(X), campo LE32(64)||X_h.
 A implementacao do contador #04 consta na adenda abaixo; sua validacao em hardware permanece pendente. Testes sinteticos nao demonstram imunidade a TMTO, ASICs ou canais laterais. Consulte VALIDACAO.md para separar testes aprovados dos bloqueados.
 
 
-## Salt vigente: contador TPM2 (#04) e amostragem de clocks (#39.R3)
+## Adenda #04 — contador TPM2 na candidata 15.1.0 (equacoes v0.17)
 
-Composição normativa de `cifra::hybrid_salt` nesta revisão:
+A derivacao anterior do salt e ampliada sem alterar o layout RXCIFR15:
 
-```text
-M = ASCII(purpose) || 0x00 || input[1280] || CSPRNG_OS[32]
+M = purpose || 0x00 || remote[1280] || CSPRNG_OS[32]
     || LE32(day) || LE32(group) || LE32(user) || LE32(sequence)
-    || ASCII("RXC/TPM-NV/v1") || 0x00 || TPM_Name[34] || BE64(counter)
-    || ASCII("RXC/SALT/CLOCK-SAMPLES/v1") || 0x00 || C_before[24] || C_after[24]
-S = concat_{i=0}^{19} BLAKE2b-512(M || LE32(i)).
-```
-
-Para um relógio que entrega `(s,n)`, defina
-`enc(s,n) = LE64(s mod 2^64) || LE32(n)`, com `0 ≤ n < 10^9`.
-Cada par é `C = enc(s_coarse,n_coarse) || enc(s_raw,n_raw)` nesta ordem,
-obtido de `CLOCK_REALTIME_COARSE` e `CLOCK_MONOTONIC_RAW`. Segundos RAW
-negativos são rejeitados; segundos civis negativos são codificados módulo
-`2^64`. Não há subtração de tempos nem requisito de monotonicidade entre
-leituras. Retorno não-zero do relógio ou valor fora da faixa aborta.
-
-A ordem observável é `C_before → CSPRNG local → incremento TPM2 →
-C_after → BLAKE2b`. Em `saltgen`, os quatro inteiros de contexto são
-zero; em `seal`, são os da operação. `input` é o material de 1280 bytes
-remoto ou lido de `--salt`. Falha na segunda amostragem, após o
-incremento, não produz salt e não reverte o TPM. Os clocks não
-substituem CSPRNG nem TPM, não medem a criação da VM e não provam
-unicidade entre snapshots. Abrange a #39.R3 presente em `main`, não as
-fontes de seed experimentais de outros ramos.
+    || ASCII("RXC/TPM-NV/v1") || 0x00 || TPM_Name[34] || BE64(counter).
+S = concatenacao, para i=0..19, de BLAKE2b-512(M || LE32(i)).
 
 purpose permanece RXC/SALT/file/v1 ou RXC/SALT/storage/v1. S possui 1280 bytes,
 acima do minimo de 32 bytes da proposta. O counter e o resultado de um
@@ -959,38 +943,245 @@ verifica destruição dos observadores e limpeza do output de preparação,
 inclusive falha ao criar o observador. É um teste de controle de fluxo com
 valores sintéticos, não uma alteração do hash ou dificuldade na produção.
 
+## Adenda #07 — verificação redundante do Argon2id
 
-## Adenda #41.R1 — fronteira de syscalls e admissão em main
+O preenchimento verifica dois contadores de passe, \(u\) crescente e \(d\)
+decrescente, com \(u+d=t\). Após concluir a fatia \(s\in\{0,1,2,3\}\) do
+passe \(u\), o número acumulado de fatias concluídas é \(4u+s+1\).
+A aceitação final exige simultaneamente \(u=t\), \(d=0\) e \(4t\) fatias.
 
-Esta é uma regra operacional, não uma transformação criptográfica.
-Para resultado bruto `r` da ABI Linux LP64, `src/direct_syscalls.c`
-aplica a seguinte normalização antes de converter para o tipo do chamador:
+Nas derivações que retornam bytes, execute duas vezes a mesma construção
+e os mesmos parâmetros. Denote por \(M_i\) os bytes da matriz final e por
+\(Z_i\) a saída candidata de comprimento solicitado da execução \(i\).
+Calcule, em cada execução:
 
-```text
-retorno(r, errno_antigo) = (-1, -r)           se -4095 ≤ r ≤ -1
-                          (r, errno_antigo) caso contrário.
-```
+\[
+D_i=\operatorname{BLAKE2b}_{128}
+ (\texttt{RXC/ARGON2ID/MATRIX-CHECK/v1}\parallel M_i).
+\]
 
-Para `mmap`, o resultado de falha se torna `MAP_FAILED`; resultados válidos
-preservam os bits do ponteiro. Na entrada da CLI, `SET_NO_NEW_PRIVS(1)=0
-∧ GET_NO_NEW_PRIVS()=1` é condição para prosseguir para o processamento
-de credenciais. Em falha, o programa retorna antes de `seal` ou `unlock`.
-A regra dos wrappers vale para os chamadores migrados, não para toda
-syscall do processo. Esta adenda não afirma que seccomp restritivo dos
-workers ou o isolamento de outros ramos esteja integrado em `main`.
+A matriz é reutilizada e limpa entre execuções. Os bytes de \(M_i\) são
+lidos na ordem da memória da mesma máquina; este diagnóstico não é um
+valor de protocolo, não é serializado nem altera a KDK. Devolva \(Z_1\)
+somente se \(D_1=D_2\) e \(Z_1=Z_2\) e as verificações de execução
+tiverem passado. Uma divergência limpa a matriz e a saída sob controle
+da operação e impede a publicação; a CLI retorna erro sem indicar a
+fatia que divergiu. A construção matemática da cifra e do formato
+RXCIFR15 não mudam.
 
-## Extensão autenticada: padding aleatório no CLI
+Os workers de preenchimento do cache também usam os contadores. A
+dupla execução integral e a comparação de saída são específicas da
+função que devolve bytes de derivação. O trabalho fictício usa apenas
+aritmética pública e quantidade aleatória limitada, sem afetar o
+estado de cifra. Não há garantia de mascaramento físico. A repetição
+temporal compartilha CPU, código e entradas: erros iguais nas duas
+execuções, ou que alterem a verificação, podem escapar. Não é prova
+contra manipulação de hardware. Duplica o preenchimento da KDF, não
+seu tamanho de matriz; o custo exato deve ser medido no host.
 
-Para comprimento original L em bytes, use
-`N = 1024 × (floor((L+8)/1024)+1)` e `r = N-L-8`, logo
-`1 ≤ r ≤ 1024`. A entrada do CTR passa a ser
-`P || R[0:r] || LE64(L)`, onde R tem 1.024 bytes solicitados por
-HTTPS. O pedido é de tamanho fixo. Não se envia L nem bytes de P.
+## Adenda #08 — diversificação temporal sem mudar o Argon2id
 
-A palavra de comprimento do cabeçalho é `LE64(2^63 + N)`.
-Quando o bit 63 é zero, permanece a interpretação anterior, `LE64(L)`.
-O cabeçalho entra no contexto autenticado e o trailer só é interpretado
-depois de validar as duas tags e inverter o CTR. O decodificador verifica
-`size_for(L) = N`, limpa os bytes descartados e entrega P. O limite de
-L é 64 MiB. Para L = 32, N = 1.024 e o RXCIFR15 ocupa 3.632 bytes,
-sem o target separado nem o envelope WAV.
+Para cada passe \(p\) e fatia \(s\), amostre a permutação uniforme
+\(\pi_{p,s}\) das \(L\) faixas com o CSPRNG local. Crie os workers na
+ordem \(\pi_{p,s}(0),\ldots,\pi_{p,s}(L-1)\). A permutação não altera o
+ID da faixa, a ordem de blocos dentro dela, os índices de referência
+nem a barreira entre fatias. A ordem real de execução continua sujeita
+ao escalonador. Conforme as dependências do Argon2id, outra faixa não
+pode referenciar o segmento atualmente sendo escrito na mesma fatia.
+
+Entre os dois grupos de rodadas AVX2 de cada compressão, avance um estado
+pseudoaleatório público semeado pelo CSPRNG para o worker e faça de
+zero a sete passos de aritmética sem usar os operandos da cifra. Não há
+essa operação sobre a própria matriz. As somas BlaMka, rotações e XORs
+de \(G\) permanecem idênticas. A verificação redundante da #07 continua
+adaptada ao mesmo resultado, inclusive com cronogramas variados.
+
+A expressão \(G(A\oplus R_1,B\oplus R_2)\) seguida de desfazer XOR
+não é equivalente a \(G(A,B)\): BlaMka contém soma modular e
+multiplicação. Não foi implementado um mascaramento algébrico dos
+registradores com essa expressão. A diversificação não é garantia de
+resistência a DPA/EMA nem prova de que os registradores não contêm
+intermediários. Isso exigiria uma construção mascarada validada e
+medições de vazamento no hardware-alvo.
+
+O verificador de perfil de energia apenas lê os controles do Linux.
+Turbo/boost e estados ociosos profundos são uma configuração do host;
+a cifra não altera a configuração global nem a usa como prova de
+ausência de vazamento.
+
+### Modelo funcional de três compartilhamentos (não ligado ao motor)
+
+Para \(x=x_0\oplus x_1\oplus x_2\), XOR, deslocamento e rotação são
+lineares e aplicados a cada compartilhamento. Para o produto booleano
+\(x\land y\), inicialize \(z_i=x_i\land y_i\); para cada \(i<j\),
+amostre uma palavra nova \(r_{ij}\), aplique XOR de \(r_{ij}\) a
+\(z_i\) e de \(r_{ij}\oplus(x_i\land y_j)\oplus(x_j\land y_i)\) a
+\(z_j\). A recomposição resulta em \(x\land y\).
+
+O modelo usa esses produtos numa rede de carries para a soma modular,
+e composição de parciais com soma para multiplicar os 32 bits baixos.
+Isso preserva \(x+y+2(x\bmod 2^{32})(y\bmod 2^{32})\bmod 2^{64}\)
+e permite testar G sem a incorreta aplicação de XOR à entrada de uma
+operação não linear. A igualdade algébrica, por si só, não assegura
+mascaramento de segunda ordem em hardware real. O modelo de referência Python não está no caminho de derivação. O
+perfil experimental nativo aplica as mesmas operações em três
+compartilhamentos, com redução carry-save para os parciais do produto.
+As partes são recompostas só após as duas permutações e o XOR de
+realimentação. A máscara nativa é o perfil padrão.
+
+## Adenda #09 — restrição de execução na CPU
+
+A admissão de `L` faixas requer `L+1` núcleos físicos elegíveis:
+cada CPU selecionada pertence à máscara permitida e está online, e
+nenhuma irmã dessa CPU está online. As `L` faixas mantêm a dependência
+e a agenda de blocos da versão anterior; o núcleo adicional executa
+o monitor coordenador. As barreiras de x86-64 e a política de
+especulação do kernel não entram em H0, G, KDK nem no envelope.
+Falhas de admissão ou mudança observada de topologia recusam a
+operação sem devolver a matriz.
+
+## Adenda #10 — cadeia de sessão em memória
+
+Seja \(Q\) a raiz de 64 bytes obtida com o Argon2id completo após
+autenticar o identificador público \(I\) e provisionar uma entrada
+secreta compartilhada. Para cada direção \(d\) e intervalo \(N\), use
+\(C(\ell,n)=\ell\parallel I\parallel d\parallel BE32(N)\parallel BE64(n)\).
+Apenas o papel local (enviar/receber) fica fora da derivação, permitindo
+que as duas pontas da mesma direção concordem.
+
+Defina \(H_k(x)=\operatorname{HMAC\text{-}SHA512}_k(x)\). A raiz
+inicial é \(R_0=H_Q(C(\texttt{RXC/SESSION/INIT/v1},0))\).
+O material de uso único e o sucessor do passo \(n\) são:
+\[
+P_n=H_{R_n}(\texttt{payload}),\qquad
+R_{n+1}=H_{R_n}(\texttt{advance}).
+\]
+
+O pacote usa AES-256-GCM com os primeiros 32 bytes de \(P_n\), nonce
+\(0^{32}\parallel BE64(n)\) e AAD
+\(C(\texttt{RXC/SESSION/DATA/v1},n)\). A raiz anterior é limpa no
+avanço. Só a primeira abertura autenticada do próximo pacote avança o
+receptor; o emissor não recupera um contador consumido. Não há wrap.
+
+Após \(N\) pacotes sob a última renovação, obtenha a nova raiz
+\(Q'\) com Argon2id completo usando segredo fresco independente.
+No contador corrente \(n\), a renovação instala
+\[
+R'_n=H_{Q'}(H_{R_n}(C(\texttt{RXC/SESSION/REFRESH/v1},n))).
+\]
+A renovação não modifica \(n\). O salt do Argon2id de sessão segue a
+mesma codificação \(C\), com rótulo `RXC/SESSION/ARGON2ID/v1` e os
+campos direção e intervalo em zero. A cadeia não altera a KDF ou o
+envelope dos arquivos arquiváveis. Não há recuperação automática de
+comprometimento sem uma fonte fresca compartilhada por outro canal
+autenticado e confidencial.
+
+## Adenda #11 — invólucro opaco para arquivos RXCIFR15
+
+Para capacidade pública \(c\), defina \(t=c+24\). O volume contém
+salt aleatório \(S\) de 32 bytes, seguido de oito registros de
+\(t\) bytes. Inicialize todo o volume com CSPRNG. Para cada credencial
+\(P\), derive \(Q\) de 64 bytes com Argon2id do perfil completo e
+segredo do host, usando salt
+\(\texttt{RXC/OPAQUE/ARGON2ID/v1}\parallel S\).
+Calcule \(L=\operatorname{HMAC\text{-}BLAKE2b}_{Q}
+(\texttt{RXC/OPAQUE/POSITION/v1})\). Use
+\(i=L_0\bmod8\) e \(j=(i+1+(L_1\bmod7))\bmod8\).
+O primeiro arquivo vai em \(i_a\); o segundo vai em \(i_b\), ou em
+\(j_b\) se \(i_b=i_a\).
+
+A chave AEAD é HKDF-Expand do projeto sobre \(Q\), com informação
+\(\texttt{RXC/OPAQUE/AEAD/v1}\) e comprimento de 32 bytes.
+Para um arquivo \(F\) de comprimento \(m\leq c\), o texto do
+registro é \(BE64(m)\parallel F\parallel 0^{8(c-m)}\), autenticado e
+cifrado com AES-GCM. No slot \(s\), use nonce de 12 bytes
+\(0^{88}\parallel s\) e dados associados
+\(\texttt{RXC/OPAQUE/RECORD/v1}\parallel S\parallel BE64(t)\parallel s\).
+O tamanho fixo do tag é 16 bytes. A extração aceita exatamente um
+registro autenticado para a credencial. Estes índices e registros não
+mudam o formato ou a matemática interna de um arquivo RXCIFR15.
+
+### Revalidação #05 após o mascaramento da #08
+
+A compressão mascarada processa **quatro** chamadas independentes de
+\(G\) em paralelo com AVX2, usando um vetor de quatro palavras de
+64 bits para cada compartilhamento. Cada palavra recebe seus próprios
+bits aleatórios. As portas booleanas, os carries e produtos parciais
+são calculados por lane SIMD e a etapa diagonal preserva seu
+permutador. O resultado recomposto é igual à referência escalar.
+
+O motor da cifra continua exclusivo Argon2id, com afinidade física
+da #09 e `CLFLUSH` após a metade independente do primeiro passe
+(pass 0, fatia 1). Nem AVX2 nem a limpeza de cache tornam Argon2id
+imune a canais laterais na metade dependente dos dados.
+
+## Adenda #12 — evolução de um verificador de custo
+
+No registro independente `RXCOST01`, cada camada \(i\) codifica idade
+de política \(e_i\), memória \(m_i\), passes \(t_i\) e salt aleatório
+\(S_i\) de 32 bytes. Os campos de política são BE64, BE32 e BE32.
+O domínio do salt da camada é
+\[
+D_i=\texttt{RXC/COST-VERIFIER/LAYER/v1}\parallel
+BE64(e_i)\parallel BE32(m_i)\parallel BE32(t_i)\parallel i\parallel S_i.
+\]
+Para \(X_0\) igual à credencial, calcule
+\(X_{i+1}=\operatorname{Argon2id}_{m_i,t_i,p=4}(X_i, D_i;\pi)\),
+com pepper local \(\pi\) e saída de 64 bytes. O registro guarda
+somente o último \(X\) e os metadados necessários para verificar a
+credencial desde a primeira camada. Uma atualização recebe o último
+\(X\) autenticado como entrada, não a credencial.
+
+O tag de 32 bytes é o prefixo de HMAC-BLAKE2b sobre a codificação
+canônica, com chave derivada por HMAC-BLAKE2b do pepper no domínio
+\(\texttt{RXC/COST-VERIFIER/AUTH/v1}\). Verifique o tag antes de
+executar custos vindos do registro. Época e passes crescem
+estritamente; memória permanece no limite qualificado de 1 GiB.
+O piso local de época é externo ao registro. Não muda a derivação
+nem o formato dos arquivos RXCIFR15.
+
+## Adenda #13 — composição v3 do salt e testemunho do TPM
+
+Mantém-se o CSPRNG do kernel de 64 bytes e adicionam-se 32 bytes
+\(C\) de RDSEED/RDRAND e as amostras de TSC \(T_0<T_1\) em
+uma mesma CPU lógica. Identifique esse bloco no material com
+`RXC/SALT/CPU-SAMPLE/v1`, NUL, \(C\), LE64 de \(T_0\) e LE64
+de \(T_1\). Em VM, o desafio de 32 bytes é BLAKE2b-256 do domínio
+`RXC/SALT/VM-CHALLENGE/v1` com NUL, VMGenID, CSPRNG, \(C\) e
+ambos os TSC em LE64; a seed de resposta é obrigatória e entra no
+bloco assinado da #39. As demais entradas permanecem e são
+processadas pelos 20 blocos BLAKE2b habituais sob domínios v3.
+
+Dado o último valor durável \(W\) e a leitura atual \(H\) do índice
+NV com nome fixado, só prossiga se \(H=W\). Exija que o incremento
+produza \(H+1\) e sincronize o novo testemunho antes de usar
+\(H+1\) no salt. Não interprete TSC como prova de execução nativa
+ou a igualdade de dois estados revertidos como prova de atualidade.
+
+## Porta do padding autenticado e transporte WAV na linha reconciliada
+
+Nos pacotes novos do CLI, para o texto claro de comprimento L ≤ 64 MiB,
+N = 1024 · (⌊(L+8)/1024⌋+1), e a entrada efetiva do CTR é
+P || R[0:N-L-8] || LE64(L). R é o prefixo de uma resposta de 1.024
+bytes já decodificados de Base64 e validados; não há requisição na
+decifragem. O bit 63 da palavra de comprimento identifica N e entra
+nos campos de autenticação e de derivação do cabeçalho. Sob falha
+de autenticação, o programa não devolve dados. Após autenticar e
+desfazer CTR, exige que L seja canônico para N e limpa o sufixo
+descartado. Com bit 63 limpo, a leitura de arquivos sem padding
+não muda. Isso não converte o perfil de escrita reconciliado
+RXCIFR17 em RXCIFR15.
+
+O transporte WAV v2 aceito mantém as subchaves, a autenticação e a
+permutação de [EQUACOES-WAV-28.md](EQUACOES-WAV-28.md).
+O payload interno autenticado pode ser RXCIFR15, RXCIFR16 ou
+RXCIFR17, com ou sem padding em formatos admitidos. A validação do
+envelope interno permanece separada e obrigatória. A expansão de
+payload não muda a capacidade física do WAV. Para o perfil de
+escrita RXCIFR17, o tamanho interno de preflight é N+2560+32.
+
+Na versão reconciliada, o bloco B[j] do perfil #29 é o bloco **lógico**
+`rx_matrix_block(inst,j)`, não uma posição física fixa. A cauda de
+entrada do passeio preserva os XORs do perfil grafo RXCIFR17, quando
+ativo. A verificação redundante de integridade conserva a mesma
+operação determinista. A seleção permanece opcional e autenticada.

@@ -4,6 +4,8 @@
 #include "../../cifra/main.cpp"
 #undef main
 #include <cstdio>
+#include <sstream>
+#include <cstdlib>
 extern "C" int __wrap_rx_direct_mlock(const void*,size_t){return 0;}
 extern "C" int __wrap_rx_direct_mlockall(int){return 0;}
 int main(){try{
@@ -24,5 +26,28 @@ int main(){try{
     check(rejected,"regular file descriptor rejected");
     rejected=false;try{epoch_number("0");}catch(const std::exception&){rejected=true;}
     check(rejected,"policy epoch zero remains rejected");
-    std::cout<<"PASS: "<<checks<<" CLI pipe checks; synthetic bytes and page-lock stubs\n";return 0;
+    auto cli_error=[&](std::vector<std::string> words,const char* expected) {
+        std::vector<char*> argv;for(auto& w:words)argv.push_back(&w[0]);
+        std::ostringstream err;auto* previous=std::cerr.rdbuf(err.rdbuf());
+        const int result=run_main(int(argv.size()),argv.data());std::cerr.rdbuf(previous);
+        check(result==1&&err.str().find(expected)!=std::string::npos&&
+              err.str().find("synthetic-secret")==std::string::npos,"invalid argument redacted by CLI");
+    };
+    cli_error({"cifra","info","synthetic-secret"},"Opcao invalida");
+    cli_error({"cifra","info","--synthetic-secret","value"},"Opcao desconhecida");
+    cli_error({"cifra","info","--in","synthetic-secret","--in","synthetic-secret"},"Opcao invalida");
+    char dir[]="/tmp/rxc-no-keylog-XXXXXX";
+    check(::mkdtemp(dir)!=nullptr,"private TLS fixture directory");
+    const std::string keylog=std::string(dir)+"/synthetic-secret-keylog";
+    struct Temp { const char* path; const std::string& file; ~Temp(){::unlink(file.c_str());::rmdir(path);} } cleanup{dir,keylog};
+    for(const char* value:{keylog.c_str(),""}) {
+        check(::setenv("SSLKEYLOGFILE",value,1)==0,"test sets TLS keylog variable");
+        bool blocked=false;
+        try{cifra::remote::request(1,nullptr);}
+        catch(const std::exception& ex){const std::string error=ex.what();
+            blocked=error.find("SSLKEYLOGFILE")!=std::string::npos&&error.find(keylog)==std::string::npos;}
+        ::unsetenv("SSLKEYLOGFILE");
+        check(blocked&&::access(keylog.c_str(),F_OK)!=0,"TLS key logging rejected without creating file or exposing path");
+    }
+    std::cout<<"PASS: "<<checks<<" CLI privacy and pipe checks; synthetic bytes and page-lock stubs\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

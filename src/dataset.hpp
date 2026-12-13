@@ -84,7 +84,6 @@ namespace randomx {
 			Allocator::freeMemory(dataset->memory, DatasetSize);
 	}
 
-	template<class Allocator>
 	void deallocCache(randomx_cache* cache);
 
 	void initCache(randomx_cache*, const void*, size_t);

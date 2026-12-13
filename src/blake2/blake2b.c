@@ -182,7 +182,7 @@ int blake2b_init_key(blake2b_state *S, size_t outlen, const void *key, size_t ke
 	return 0;
 }
 
-static void blake2b_compress(blake2b_state *S, const uint8_t *block) {
+static void blake2b_compress_impl(blake2b_state *S, const uint8_t *block, int secret) {
 	uint64_t m[16];
 	uint64_t v[16];
 	unsigned int i, r;
@@ -235,11 +235,41 @@ static void blake2b_compress(blake2b_state *S, const uint8_t *block) {
 	for (i = 0; i < 8; ++i) {
 		S->h[i] = S->h[i] ^ v[i] ^ v[i + 8];
 	}
-	rx_secure_wipe(m, sizeof(m));
-	rx_secure_wipe(v, sizeof(v));
+	if (secret) {
+		rx_secure_wipe(m, sizeof(m));
+		rx_secure_wipe(v, sizeof(v));
+	}
 
 #undef G
 #undef ROUND
+}
+
+static void blake2b_compress(blake2b_state *S, const uint8_t *block) {
+    blake2b_compress_impl(S, block, 1);
+}
+
+/* Executable bytes only, before reading secrets or requiring protected
+ * memory. Reuses the standard unkeyed compression; never used by Argon2. */
+#if defined(__GNUC__)
+__attribute__((visibility("hidden")))
+#endif
+int rx_blake2b_public_text(uint8_t out[64], const uint8_t *text, size_t n) {
+    if (!out || !text || !n || n > 64U*1024U*1024U) return -1;
+    blake2b_state s = {0};
+    memcpy(s.h, blake2b_IV, sizeof(s.h));
+    s.h[0] ^= UINT64_C(0x01010040); /* fanout=depth=1, unkeyed, 64-byte digest */
+    while (n > BLAKE2B_BLOCKBYTES) {
+        blake2b_increment_counter(&s, BLAKE2B_BLOCKBYTES);
+        blake2b_compress_impl(&s, text, 0);
+        text += BLAKE2B_BLOCKBYTES;
+        n -= BLAKE2B_BLOCKBYTES;
+    }
+    memcpy(s.buf, text, n);
+    blake2b_increment_counter(&s, n);
+    blake2b_set_lastblock(&s);
+    blake2b_compress_impl(&s, s.buf, 0);
+    for (size_t i = 0; i < 8; ++i) store64(out + 8*i, s.h[i]);
+    return 0;
 }
 
 int blake2b_update(blake2b_state *S, const void *in, size_t inlen) {
