@@ -1,3 +1,4 @@
+#include "argon2_gpu_stream.hpp"
 #include "argon2id_hash.hpp"
 #include "argon2_worker_arena.hpp"
 #include <array>
@@ -41,8 +42,8 @@ IdleScope::~IdleScope(){idle_shield=previous_;}
 InterruptionScope::InterruptionScope(const std::atomic<bool>& flag) noexcept
     :previous_(interruption){interruption=&flag;}
 InterruptionScope::~InterruptionScope(){interruption=previous_;}
-BoundContext::BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p,uint32_t cache_p,bool graph_profile)
-    :pepper(p),header(h),header_size(n),lanes(main_p),cache_lanes(cache_p),graph(graph_profile){
+BoundContext::BoundContext(const rxsecure::Split& p,const uint8_t* h,size_t n,uint32_t main_p,uint32_t cache_p,bool graph_profile,bool use_gpu_stream29)
+    :pepper(p),header(h),header_size(n),lanes(main_p),cache_lanes(cache_p),graph(graph_profile),gpu_stream29(use_gpu_stream29){
     if(bound||p.size()!=32||!h||!n||n>UINT32_MAX||lanes<1||lanes>64||cache_lanes!=lanes||(graph&&lanes<4))throw std::invalid_argument("Contexto de seguranca invalido");
     bound=this;
 }
@@ -451,7 +452,23 @@ void derive(const uint8_t* key, size_t key_size, const uint8_t* salt,
         rxsecure::Guard bytes_guard(bytes,sizeof(bytes));
         for(size_t i=0;i<128;++i)store64(bytes+8*i,last.v[i]);
         check();
-        if(blake2b_long(candidate,out_size,bytes,sizeof(bytes)))integrity::fail();
+        if(bound&&bound->gpu_stream29){
+            gpu_stream::Workspace walk{};
+            rxsecure::Guard walk_guard(&walk,sizeof(walk));
+            gpu_stream::walk(bytes,inst.memory_blocks,lanes,walk,
+                [&](uint32_t j,uint8_t* dst){
+                    const auto* b=rx_matrix_block(&inst,j);
+                    for(size_t i=0;i<128;++i)store64(dst+8*i,b->v[i]);
+                },
+                [](uint8_t* result,const uint8_t* data,size_t n){
+                    if(blake2b(result,gpu_stream::state_bytes,data,n,nullptr,0))integrity::fail();
+                },check);
+            uint8_t extended[1024+gpu_stream::state_bytes];
+            rxsecure::Guard extend_guard(extended,sizeof(extended));
+            std::copy_n(bytes,sizeof(bytes),extended);
+            std::copy(walk.state.begin(),walk.state.end(),extended+sizeof(bytes));
+            if(blake2b_long(candidate,out_size,extended,sizeof(extended)))integrity::fail();
+        }else if(blake2b_long(candidate,out_size,bytes,sizeof(bytes)))integrity::fail();
         check();
     };
     integrity::verify(static_cast<uint8_t*>(mem.data()),size_t(blocks)*sizeof(block),

@@ -101,7 +101,16 @@ void gate(){
     check(cifra::verify_pow(e),"PoW and keyed preflight succeed");
     auto bytes=e.serialize();check(bytes.size()==cifra::HEADER_SIZE+48,"canonical empty envelope length");
     auto parsed=cifra::Envelope::parse(bytes);check(parsed.serialize()==bytes,"canonical serialization roundtrip");
-    auto other=e;other.policy.lanes=other.policy.cache_lanes=2;
+    for(uint32_t version:{cifra::FORMAT_VERSION,cifra::PQ_FORMAT_VERSION,cifra::GRAPH_FORMAT_VERSION}){
+        auto padded=e;padded.version=version;padded.padded=true;padded.gpu_stream29=true;
+        padded.plain_size=1024;padded.ciphertext.resize(1024);
+        const auto wire=padded.serialize();const auto read=cifra::Envelope::parse(wire);
+        check(read.version==version&&read.padded&&read.gpu_stream29&&read.plain_size==1024&&read.serialize()==wire,
+             "reconciled parser preserves padded length and authenticated profile flag");
+        auto malformed=wire;malformed[24]^=1;
+        rejects([&](){cifra::Envelope::parse(malformed);},"non-aligned padded length is refused");
+    }
+        auto other=e;other.policy.lanes=other.policy.cache_lanes=2;
     auto other_wire=other.serialize();auto other_parsed=cifra::Envelope::parse(other_wire);
     check(other_parsed.policy.lanes==2&&other_parsed.policy.cache_lanes==2,"recorded topology survives parser without local CPU substitution");
     rejects([&](){cifra::verify_gate(other_parsed,access);},"changing a valid lane count invalidates the signed policy/gate");
