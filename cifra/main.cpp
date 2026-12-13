@@ -213,7 +213,9 @@ rxsecure::Array<uint8_t,32> read_pepper_pipe(const std::string& value,const Chec
     if(stopped||trailing!=0){throw std::runtime_error("Pepper deve conter exatamente 32 bytes e EOF");}
     return pepper;
 }
-void help(){std::cout<<R"(RandomX-Cifra review38-policy-fork-20261126 (base 15.1.0; isolated recovery) | cifra v0.17 | CTR-FF8192 + AES-256-GCM + Argon2id MAC | Linux x86-64
+void help(){std::cout<<R"(RandomX-Cifra | cifra v0.17 | Linux x86-64
+Novos arquivos: RXCIFR17 (CTR-FF8192 + ChaCha20 + HMAC-SHA-512/256).
+Leitura: RXCIFR15 (AES-256-GCM), RXCIFR16 e RXCIFR17.
 
   authority-gen --secret-out autoridade.key --public-out autoridade.pub
   policy-sign --authority-key autoridade.key --epoch N --out politica.bin [--lanes N]
@@ -232,7 +234,7 @@ void help(){std::cout<<R"(RandomX-Cifra review38-policy-fork-20261126 (base 15.1
   seal e unlock aceitam --key-share repetido em vez de --key.
   seal --in original --out segredo.rxc --key chave.bin --target-out segredo.target
        --iv-user usuario.iv --iv-state contadores.ivlog
-       [--salt salt.bin] [--block bloco.bin] [--cover-wav original.wav] [--portable] [--kdf-profile gpu-stream29]
+       [--salt salt.bin] [--block bloco.bin] [--cover-wav original.wav] [--kdf-profile gpu-stream29]
   unlock --in segredo.rxc --out recuperado --key chave.bin --target segredo.target
          [--portable]
   info --in arquivo.rxc
@@ -252,7 +254,8 @@ O contador nao e um quarto nivel. Preserve o mesmo estado para cada ficha.
 IV e bloco completo possuem 1024 bytes. O contador inteiro e big-endian.
 Gerador: XOR -> mistura BlaMka RFC -> Feistel 320 rodadas -> XOR com R.
 As metades Feistel possuem 512 bytes. A cauda do arquivo usa os bytes necessarios.
-Autenticacao Argon2id, sem GHASH. Nao e GCM padrao. Arvore baseada na topologia
+Nos formatos 16/17, HMAC autentica o cabecalho e a camada cifrada.
+Arvore baseada na topologia
 RFC 2627, nao seu protocolo completo de KEKs.
 Um unico fluxo: chave + salt -> BLAKE2b/H' -> XOR -> estado -> RandomX ->
 compara target secreto -> Argon2id/KDK -> HKDF-Expand -> autentica -> CTR.
@@ -262,7 +265,7 @@ Chave ativa, KDK, DEK, chave MAC e mascaras usam dois fragmentos XOR na RAM.
 A chave tem 1280 bytes. O target de 1280 bytes e gerado durante seal, salvo
 separadamente com permissao 0600 e nunca exibido. Guarde ambos em segredo.
 O salt tem 1280 bytes, e concatenado com a chave em campos de
-tamanho explicito antes do BLAKE2b. No cabecalho RXCIFR15 e protegido por
+tamanho explicito antes do BLAKE2b. No cabecalho e protegido por
 AES-256-KW (1288 bytes), com chave derivada do pepper. --salt aceita um arquivo
 ja gerado por saltgen; sem essa opcao, seal pede 1280 bytes novos a csprng.xyz.
 Ao selar, essa entrada e misturada com CSPRNG local e contexto por BLAKE2b.
