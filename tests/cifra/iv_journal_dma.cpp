@@ -10,6 +10,9 @@
 #include <sys/wait.h>
 #include <signal.h>
 
+// Test-only memory fixture; the SHA-256 calculation is real libcrypto.
+namespace cifra { namespace crypto { void require(){} } }
+
 namespace fixture {
 unsigned checks=0,scenarios=0,polls=0,fail_poll=0,flocks=0,sleeps=0,reads=0,writes=0;
 size_t max_read=0;
@@ -96,7 +99,7 @@ void healthy(){
     require(cifra::reserve_sequence(path,a,observe)==0,"first sequence zero");
     const unsigned first_polls=polls;
     require(cifra::reserve_sequence(path,a,observe)==1,"second sequence one");
-    require(length(path)==8+2*(cifra::IV_ASSIGNMENT_SIZE+4),"exact journal layout retained");
+    require(length(path)==8+2*(cifra::iv_journal_detail::RECORD),"exact hashed journal layout");
     require(d.entries().size()==1,"staging removed");
     require(max_read<=65536,"bounded journal read request");
     active=false;++scenarios;
@@ -105,8 +108,8 @@ void healthy(){
         reset(Normal,at);bool caught=false;try{cifra::reserve_sequence(p,a,observe);}catch(const Event&){caught=true;}
         active=false;require(caught,"each creation callback exception propagates");require(descriptors()==before,"callback failure closes descriptors");
         for(const auto& entry:test.entries())require(entry=="journal","callback failure removes staging file");
-        off_t size=length(p);require(size==-1||size==8||size==8+cifra::IV_ASSIGNMENT_SIZE+4,"callback preserves absent/header/whole-record journal");
-        reset();const uint32_t expected=size==8+cifra::IV_ASSIGNMENT_SIZE+4?1:0;
+        off_t size=length(p);require(size==-1||size==8||size==8+cifra::iv_journal_detail::RECORD,"callback preserves absent/header/whole-record journal");
+        reset();const uint32_t expected=size==8+cifra::iv_journal_detail::RECORD?1:0;
         require(cifra::reserve_sequence(p,a,observe)==expected,"completed reservation never reused after cancellation");
         active=false;++scenarios;
     }
@@ -121,8 +124,8 @@ void healthy(){
     }
     // More than one read chunk, with actual distinct sequential reservations.
     Directory large;auto path2=large.path+"/journal";reset();
-    for(unsigned i=0;i<70;++i)require(cifra::reserve_sequence(path2,a,observe)==i,"large journal monotonic sequence");
-    reset();require(cifra::reserve_sequence(path2,a,observe)==70,"large journal traversal");
+    for(unsigned i=0;i<1821;++i)require(cifra::reserve_sequence(path2,a,observe)==i,"large journal monotonic sequence");
+    reset();require(cifra::reserve_sequence(path2,a,observe)==1821,"large journal traversal");
     require(reads>=2&&max_read<=65536,"large journal uses bounded I/O chunks");
     active=false;++scenarios;
 }
@@ -143,7 +146,7 @@ void contended(){
     require(caught&&flocks>=3&&sleeps>=3,"observer aborts while another process retains lock");
     require(descriptors()==before,"contended abort closes journal fd");
     require(std::chrono::steady_clock::now()-started<std::chrono::seconds(2),"test observer ran without waiting for child unlock");
-    require(length(path)==8+cifra::IV_ASSIGNMENT_SIZE+4,"no append while waiting for lock");
+    require(length(path)==8+cifra::iv_journal_detail::RECORD,"no append while waiting for lock");
     b=1;require(write(release[1],&b,1)==1,"release child");close(release[1]);int status=0;require(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0,"child exit");
     reset();require(cifra::reserve_sequence(path,a,observe)==1,"lock released after cancellation");active=false;++scenarios;
 }

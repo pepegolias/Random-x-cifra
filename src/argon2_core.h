@@ -37,6 +37,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <stdint.h>
 #include "argon2.h"
+#include "argon2_page_layout.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -96,7 +97,14 @@ typedef struct Argon2_instance_t {
      * Never throw across this C callback. Production fill_parallel installs it. */
     int (*cancel_check)(void*);
     void *cancel_context;
+    uint32_t page_stride,page_shift; /* standalone protected matrix permutation */
+    uint64_t* const* coverage; /* borrowed public pages, after the coordinator barrier */
+    uint32_t graph_profile; /* 0: existing engine, 1: RXCIFR17 */
 } argon2_instance_t;
+static inline block* rx_matrix_block(const argon2_instance_t* instance,uint32_t logical){
+    return instance->memory+rx_layout_block(logical,instance->memory_blocks/4,
+                                            instance->page_stride,instance->page_shift);
+}
 
 /*
  * Argon2 position: where we construct the block right now. Used to distribute
@@ -107,6 +115,7 @@ typedef struct Argon2_position_t {
 	uint32_t lane;
 	uint8_t slice;
 	uint32_t index;
+	uint32_t public_jitter_seed; /* not an Argon2 input or reference index */
 } argon2_position_t;
 
 /*Struct that holds the inputs for thread handling FillSegment*/

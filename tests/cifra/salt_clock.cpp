@@ -1,7 +1,10 @@
 // Proposal 39.R3: synthetic fixtures are linked into this test only.
 // Public clock data is supplementary diversification, not claimed entropy.
 #include "salt_clock.hpp"
+#include "cpu_entropy.hpp"
 #include "salt.hpp"
+#include "instance_entropy.hpp"
+#include "signed_seed.hpp"
 #include "hardware_counter.hpp"
 #include "blake2/blake2.h"
 #include <algorithm>
@@ -13,16 +16,23 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <sys/random.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <time.h>
 
 namespace {
 unsigned checks;
 bool native_clocks;
 std::array<timespec,4> readings;
-unsigned clock_calls, salt_rng_calls, tpm_calls;
+unsigned clock_calls, salt_rng_calls, tpm_calls, generation_calls;
+int generation_mode, generation_fail_at, generation_change_at;
+uint8_t generation_byte, signed_seed_byte;
+int signed_seed_mode;
 int clock_error_at = -1, clock_unexpected_at = -1, rng_mode;
-bool tpm_error;
+bool tpm_error,cpu_error;
+uint8_t cpu_byte;
+uint64_t tsc0,tsc1;
+cifra::signed_seed::Challenge bound_challenge{};
 uint8_t rng_byte = 0x24;
 cifra::tpm::Counter hardware;
 std::string events;
@@ -45,9 +55,12 @@ void fixture() {
     readings[1] = timespec{123456,200};
     readings[2] = timespec{1700000001,300};
     readings[3] = timespec{123457,400};
-    clock_calls = salt_rng_calls = tpm_calls = 0;
+    clock_calls = salt_rng_calls = tpm_calls = generation_calls = 0;
+    generation_mode = 0; generation_fail_at = generation_change_at = -1;
+    generation_byte = 0x31;
+    signed_seed_mode = 0; signed_seed_byte = 0x42;
     clock_error_at = clock_unexpected_at = -1;
-    rng_mode = 0; rng_byte = 0x24; tpm_error = false;
+    rng_mode = 0; rng_byte = 0x24; tpm_error = false;cpu_error=false;cpu_byte=0x62;tsc0=111;tsc1=222;
     hardware.name.fill(0x55); hardware.name[0] = 0; hardware.name[1] = 0x0b;
     hardware.value = 7;
     events.clear();
@@ -56,7 +69,7 @@ void fixture() {
 cifra::Salt generate(const cifra::Salt& input, uint32_t day=20261017,
                      uint32_t group=1, uint32_t user=7, uint32_t sequence=9,
                      bool salt_file=false) {
-    clock_calls = salt_rng_calls = tpm_calls = 0;
+    clock_calls = salt_rng_calls = tpm_calls = generation_calls = 0;
     events.clear();
     return cifra::hybrid_salt(input,day,group,user,sequence,salt_file);
 }
@@ -117,16 +130,13 @@ void helper_tests() {
 void integration_tests() {
     cifra::Salt input{}; input.fill(0x42);
     fixture(); const auto reference=generate(input);
-    check(clock_calls==4 && salt_rng_calls==1 && tpm_calls==1 && events=="CMRTCM",
-          "two clock pairs bracket original CSPRNG and TPM acquisition");
+    check(clock_calls==4 && salt_rng_calls==1 && tpm_calls==1 &&
+          generation_calls==3 && events=="GCMRSGTCMG",
+          "kernel generation and clock samples bracket CSPRNG and TPM acquisition");
     // Python hashlib reference, computed independently from the documented
     // byte layout. This validates all 20 blocks and every legacy input field.
-    const char expected_first[]=
-        "92af9adddf492cd6fd518832933507ae1bd98b95f01b058e38fa4a028f67d7e63d"
-        "1d7790b591a44833f1ce40199823dc49f236cc80859ae407c642668a062509";
-    const char expected_digest[]=
-        "3c1ae977eb10dbc4e831bc4c9d730da821fdb0ca1c6c2a6562164c1bab2bf3810c"
-        "91ad70c255813367b750e9de0f87b3bd388d33e0c4216486d81c03375574e9";
+    const char expected_first[]="1bcfad009d1cf12fb1e1e9dc66e3c0af3b57f61bcc63472eb1a894a1d9dadd1f03fcc38711dcb2a2fab62d43bbdfb602d858283dce6c2693044a2c436f843c33";
+    const char expected_digest[]="a573792cadc089f6d33dce2bcbbdb0ecd495eff3b49a07970a8edbc8461a677da9086349e8674491655db007995bef868728071ee17c1f521e095ac5c72774fd";
     uint8_t digest[64];
     check(hex(reference.data(),64)==expected_first, "salt first block matches independent Python hashlib KAT");
     check(blake2b(digest,64,reference.data(),reference.size(),nullptr,0)==0 &&
@@ -182,6 +192,55 @@ void integration_tests() {
     }
     fixture(); rng_mode=4;
     check(same(reference,generate(input)), "EINTR and short CSPRNG reads retain original salt semantics");
+    fixture(); generation_mode=1; signed_seed_mode=1;
+    const auto vm=generate(input);
+    check(!same(reference,vm), "virtual domain and VM identifier affect salt");
+    fixture(); generation_mode=1; signed_seed_mode=1; generation_byte^=1;
+    check(!same(vm,generate(input)), "equal clocks, CSPRNG and TPM cannot erase VM diversification");
+    const auto with_seed=vm;
+    fixture(); generation_mode=1; signed_seed_mode=0;
+    rejects([&](){generate(input);}, "signed seed mandatory for VM");
+    check(tpm_calls==0,"missing VM relay fails before TPM");
+    fixture(); generation_mode=1; signed_seed_mode=1;generate(input);
+    const auto challenge=bound_challenge;
+    fixture(); generation_mode=1; signed_seed_mode=1;++cpu_byte;generate(input);
+    check(challenge!=bound_challenge,"CPU randomness changes the authenticated challenge");
+    fixture(); generation_mode=1; signed_seed_mode=1; signed_seed_byte^=1;
+    check(!same(with_seed,generate(input)), "different authenticated seeds change the salt");
+    fixture(); generation_mode=1; signed_seed_mode=1; signed_seed_mode=2;
+    rejects([&](){ generate(input); }, "configured seed source failure refuses the salt");
+    check(tpm_calls==0, "seed source failure cannot consume TPM counter");
+    fixture(); generation_mode=1; signed_seed_mode=1; generation_change_at=2;
+    rejects([&](){ generate(input); }, "generation change during signed seed exchange is refused");
+    check(tpm_calls==0, "restored seed exchange stops before TPM");
+    fixture(); generation_mode=1; signed_seed_mode=1; generation_change_at=1;
+    rejects([&](){ generate(input); }, "generation change during the CSPRNG read rejects salt");
+    check(tpm_calls==0, "no TPM counter is consumed after failed pre-counter check");
+    fixture(); generation_mode=1; signed_seed_mode=1; generation_change_at=3;
+    rejects([&](){ generate(input); }, "generation change before return rejects salt");
+    fixture(); generation_mode=1; signed_seed_mode=1; generation_fail_at=0;
+    rejects([&](){ generate(input); }, "VM without a verified generation is refused");
+    check(!salt_rng_calls && !tpm_calls, "unverified generation has no RNG/TPM side effects");
+    fixture(); generation_mode=1; signed_seed_mode=1; generation_fail_at=2;
+    rejects([&](){ generate(input); }, "generation source disappearance refuses publication");
+    fixture();
+    const auto child=fork();
+    check(child>=0, "fork fixture created");
+    if (!child) {
+        bool refused=false;
+        try { generate(input); } catch (const std::exception&) { refused=true; }
+        _exit(refused && !generation_calls && !salt_rng_calls && !tpm_calls ? 0 : 1);
+    }
+    int status=0;
+    check(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0,
+          "child without exec refuses before generation, CSPRNG and TPM");
+    fixture(); cpu_error=true;
+    rejects([&](){generate(input);},"CPU source unavailable is fatal");
+    check(tpm_calls==0,"CPU failure happens before TPM");
+    fixture(); tsc1=tsc0;
+    rejects([&](){generate(input);},"non-advancing TSC rejected");
+    fixture(); ++cpu_byte;check(!same(reference,generate(input)),"native CPU randomness contributes");
+    fixture(); ++tsc1;check(!same(reference,generate(input)),"ordered TSC samples contribute");
     fixture(); tpm_error=true;
     rejects([&](){generate(input);}, "TPM failure remains fatal with clocks available");
     check(clock_calls==2 && tpm_calls==1, "TPM failure does not proceed to final clock pair or derivation");
@@ -203,9 +262,31 @@ extern "C" int __wrap_rx_direct_clock_gettime(clockid_t clock,struct timespec* r
     *result=readings[index]; return 0;
 }
 
-extern "C" ssize_t __real_rx_direct_getrandom(void*,size_t,unsigned);
-extern "C" ssize_t __wrap_rx_direct_getrandom(void* destination,size_t length,unsigned flags) {
-    if (flags!=GRND_NONBLOCK) return __real_rx_direct_getrandom(destination,length,flags);
+extern "C" int __wrap_rx_salt_generation_id(uint8_t* destination) {
+    const int index=static_cast<int>(generation_calls++);
+    events.push_back('G');
+    if (index==generation_fail_at) return -1;
+    std::memset(destination, generation_mode ? generation_byte+(index==generation_change_at) : 0,
+                RX_SALT_VM_ID_BYTES);
+    return generation_mode;
+}
+extern "C" bool __wrap_rx_salt_cpu_sample(uint8_t* seed,uint64_t* stamp){
+    events.push_back('S');
+    if(cpu_error)return false;
+    std::memset(seed,cpu_byte,32);stamp[0]=tsc0;stamp[1]=tsc1;return true;
+}
+extern "C" bool __wrap_rx_salt_signed_seed(const cifra::signed_seed::Generation& vm,
+                                            const cifra::signed_seed::Challenge& challenge,
+                                            cifra::signed_seed::Seed& seed) {
+    bound_challenge=challenge;
+    if(vm.front()!=generation_byte)throw std::runtime_error("fixture wrong VMGenID");
+    if(signed_seed_mode==2)throw std::runtime_error("fixture seed source rejected");
+    if(signed_seed_mode==0)return false;
+    seed.fill(signed_seed_byte);
+    return true;
+}
+
+extern "C" ssize_t __wrap_rx_salt_read_entropy(void* destination,size_t length) {
     events.push_back('R'); ++salt_rng_calls;
     if (rng_mode==1) { errno=EAGAIN; return -1; }
     if (rng_mode==2) return 0;

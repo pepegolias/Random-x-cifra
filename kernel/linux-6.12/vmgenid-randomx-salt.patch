@@ -1,0 +1,167 @@
+diff --git a/drivers/virt/vmgenid.c b/drivers/virt/vmgenid.c
+index 66135ea..bc2e35b 100644
+--- a/drivers/virt/vmgenid.c
++++ b/drivers/virt/vmgenid.c
+@@ -9,10 +9,13 @@
+ 
+ #include <linux/acpi.h>
+ #include <linux/interrupt.h>
++#include <linux/kobject.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/platform_device.h>
+ #include <linux/random.h>
++#include <linux/sysfs.h>
+ 
+ ACPI_MODULE_NAME("vmgenid");
+ 
+@@ -21,6 +24,7 @@ enum { VMGENID_SIZE = 16 };
+ struct vmgenid_state {
+ 	u8 *next_id;
+ 	u8 this_id[VMGENID_SIZE];
++	bool acpi_generation_initialized;
+ };
+ 
+ static void vmgenid_notify(struct device *device)
+@@ -43,10 +47,102 @@ static void setup_vmgenid_state(struct vmgenid_state *state, void *virt_addr)
+ }
+ 
+ #ifdef CONFIG_ACPI
++static DEFINE_MUTEX(rxc_vmgenid_lock);
++static struct vmgenid_state *rxc_vmgenid_export;
++static bool rxc_vmgenid_ambiguous;
++
++/*
++ * Both ACPI notification and the synchronous sysfs reader use this path.
++ * Poll the shared ID even if the guest hasn't processed the ACPI event.
++ * A trusted VMM must publish a complete fresh ID before resuming vCPUs.
++ */
++static int vmgenid_acpi_refresh(struct vmgenid_state *state, u8 *snapshot)
++{
++	u8 first[VMGENID_SIZE], second[VMGENID_SIZE];
++
++	lockdep_assert_held(&rxc_vmgenid_lock);
++	memcpy(first, state->next_id, sizeof(first));
++	smp_rmb();
++	memcpy(second, state->next_id, sizeof(second));
++	if (memcmp(first, second, sizeof(first)))
++		return -EAGAIN;
++	if (!memchr_inv(second, 0, sizeof(second)) ||
++	    !memchr_inv(second, 0xff, sizeof(second)))
++		return -ENODATA;
++
++	if (!state->acpi_generation_initialized ||
++	    memcmp(second, state->this_id, sizeof(second))) {
++		/* Publish a new ID to readers only after feeding the kernel RNG. */
++		add_vmfork_randomness(second, sizeof(second));
++		memcpy(state->this_id, second, sizeof(second));
++		state->acpi_generation_initialized = true;
++	}
++	if (snapshot)
++		memcpy(snapshot, second, sizeof(second));
++	return 0;
++}
++
++static ssize_t rxc_vmgenid_v1_show(struct kobject *kobj,
++				  struct kobj_attribute *attr, char *buf)
++{
++	u8 snapshot[VMGENID_SIZE];
++	int ret = -ENODEV;
++
++	mutex_lock(&rxc_vmgenid_lock);
++	if (rxc_vmgenid_export && !rxc_vmgenid_ambiguous)
++		ret = vmgenid_acpi_refresh(rxc_vmgenid_export, snapshot);
++	mutex_unlock(&rxc_vmgenid_lock);
++	return ret ? ret : sysfs_emit(buf, "%*phN\n", VMGENID_SIZE, snapshot);
++}
++static struct kobj_attribute rxc_vmgenid_attr = __ATTR_RO(rxc_vmgenid_v1);
++
++static void rxc_vmgenid_remove_sysfs(void *unused)
++{
++	/* sysfs removal drains running readers; do not hold their mutex. */
++	sysfs_remove_file(firmware_kobj, &rxc_vmgenid_attr.attr);
++	mutex_lock(&rxc_vmgenid_lock);
++	rxc_vmgenid_export = NULL;
++	mutex_unlock(&rxc_vmgenid_lock);
++}
++
++static void rxc_vmgenid_add_sysfs(struct device *dev, struct vmgenid_state *state)
++{
++	int ret;
++
++	if (!firmware_kobj)
++		return;
++	mutex_lock(&rxc_vmgenid_lock);
++	if (rxc_vmgenid_export) {
++		rxc_vmgenid_ambiguous = true;
++		mutex_unlock(&rxc_vmgenid_lock);
++		return;
++	}
++	ret = sysfs_create_file(firmware_kobj, &rxc_vmgenid_attr.attr);
++	if (!ret)
++		rxc_vmgenid_export = state;
++	mutex_unlock(&rxc_vmgenid_lock);
++	if (!ret)
++		devm_add_action_or_reset(dev, rxc_vmgenid_remove_sysfs, state);
++}
++
+ static void vmgenid_acpi_handler(acpi_handle __always_unused handle,
+ 				 u32 __always_unused event, void *dev)
+ {
+-	vmgenid_notify(dev);
++	struct vmgenid_state *state = dev_get_drvdata(dev);
++
++	mutex_lock(&rxc_vmgenid_lock);
++	if (state)
++		vmgenid_acpi_refresh(state, NULL);
++	mutex_unlock(&rxc_vmgenid_lock);
++}
++
++static void vmgenid_acpi_remove_notify(void *arg)
++{
++	struct device *dev = arg;
++
++	acpi_remove_notify_handler(ACPI_HANDLE(dev), ACPI_DEVICE_NOTIFY,
++				   vmgenid_acpi_handler);
++	dev_set_drvdata(dev, NULL);
+ }
+ 
+ static int vmgenid_add_acpi(struct device *dev, struct vmgenid_state *state)
+@@ -75,21 +171,25 @@ static int vmgenid_add_acpi(struct device *dev, struct vmgenid_state *state)
+ 	phys_addr = (obj->package.elements[0].integer.value << 0) |
+ 		    (obj->package.elements[1].integer.value << 32);
+ 
+-	virt_addr = devm_memremap(&device->dev, phys_addr, VMGENID_SIZE, MEMREMAP_WB);
++	virt_addr = devm_memremap(dev, phys_addr, VMGENID_SIZE, MEMREMAP_WB);
+ 	if (IS_ERR(virt_addr)) {
+ 		ret = PTR_ERR(virt_addr);
+ 		goto out;
+ 	}
+ 	setup_vmgenid_state(state, virt_addr);
++	dev_set_drvdata(dev, state);
+ 
+ 	status = acpi_install_notify_handler(device->handle, ACPI_DEVICE_NOTIFY,
+ 					     vmgenid_acpi_handler, dev);
+ 	if (ACPI_FAILURE(status)) {
++		dev_set_drvdata(dev, NULL);
+ 		ret = -ENODEV;
+ 		goto out;
+ 	}
+ 
+-	dev->driver_data = state;
++	ret = devm_add_action_or_reset(dev, vmgenid_acpi_remove_notify, dev);
++	if (!ret)
++		rxc_vmgenid_add_sysfs(dev, state);
+ out:
+ 	ACPI_FREE(parsed.pointer);
+ 	return ret;
+@@ -138,7 +238,7 @@ static int vmgenid_add(struct platform_device *pdev)
+ 	struct vmgenid_state *state;
+ 	int ret;
+ 
+-	state = devm_kmalloc(dev, sizeof(*state), GFP_KERNEL);
++	state = devm_kzalloc(dev, sizeof(*state), GFP_KERNEL);
+ 	if (!state)
+ 		return -ENOMEM;
+ 

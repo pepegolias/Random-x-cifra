@@ -34,3 +34,9 @@ logind em hosts onde esses recursos não estejam preparados.
 O provisionamento do pepper pelo cofre continua no terminal. Consulte
 README-CIFRA.md, TPM-COUNTER.md e README-ENERGIA-17.md. A variante com R3
 é candidata e não tem validação de isolamento físico.
+
+Na base reconciliada, as saídas sensíveis (por exemplo, target e recuperado)
+precisam estar em um diretório RAMFS privado. A GUI não monta RAMFS nem
+contorna a recusa do backend. A escrita nativa agora usa RXCIFR17; a
+ficha de IV e o diário devem seguir as orientações de migração do CLI,
+sem recriar um diário usado para continuar cifrando.

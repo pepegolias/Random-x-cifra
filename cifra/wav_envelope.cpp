@@ -1,4 +1,4 @@
-// BSD-3-Clause; native RIFF/WAVE transport for RXCIFR15.
+// BSD-3-Clause; native RIFF/WAVE transport for RXCIFR15/16/17.
 #include "wav_envelope.hpp"
 #include "aead.hpp"
 #include "argon2id_hash.hpp"
@@ -12,7 +12,7 @@ namespace cifra { namespace wav {
 namespace {
 constexpr size_t block_size=512, riff_header=44, nonce_size=12, tag_size=16;
 constexpr size_t prefix_size=nonce_size+4+tag_size;
-constexpr size_t inner_overhead=HEADER_SIZE+48;
+constexpr size_t inner_overhead=HEADER_SIZE+32;
 constexpr char domain[]="RXC/WAV/v2";
 
 void checkpoint(const Check& check){if(check)check();}
@@ -22,6 +22,10 @@ uint32_t le(const uint8_t* p,unsigned n){
 }
 bool magic(const Bytes& b,size_t off,const char* value,size_t n){
     return off<=b.size()&&n<=b.size()-off&&!std::memcmp(b.data()+off,value,n);
+}
+bool archive(const Bytes& b){
+    return b.size()>=inner_overhead && magic(b,0,"RXCIFR1",7) &&
+           (b[7]=='5'||b[7]=='6'||b[7]=='7');
 }
 unsigned profile(const Bytes& b){
     if(b.size()<riff_header||b.size()>max_cover||!is_riff(b)||
@@ -167,7 +171,7 @@ Bytes pack(Bytes cover,const Bytes& inner,const SecretKey& key,const Target& tar
            const rxsecure::Split& pepper,const Check& check){
     const auto channels=profile(cover);
     check_length(inner.size(),cover.size());
-    if(!magic(inner,0,"RXCIFR15",8))invalid();
+    if(!archive(inner))invalid();
     auto fp=fingerprint(cover,check);
     Keys keys(key,target,pepper,fp,check);
     Hash nonce{};rx_secure_random(nonce.data(),nonce_size);
@@ -210,7 +214,7 @@ Bytes unpack(const Bytes& cover,const SecretKey& key,const Target& target,
     const auto sealed_body=carrier.take(size),raw_tag=carrier.take(tag_size);
     std::copy_n(raw_tag.data(),tag_size,body_tag.data());
     if(!aead_open(keys.body,nonce,aad,sealed_body,body_tag,inner)||
-       !magic(inner,0,"RXCIFR15",8))invalid();
+       !archive(inner))invalid();
     checkpoint(check);
     return inner;
 }

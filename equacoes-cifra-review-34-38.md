@@ -215,27 +215,3 @@ Não há mudança na permutação, na inversa, no formato de arquivo ou nos cust
 da KDF. As amostras são sequenciais: uma alteração transitória revertida
 entre leituras pode escapar. O monitor de eventos continua necessário.
 A exclusão física das páginas da KDF continua sendo uma propriedade de R3.
-
-## Regiões diretas do firmware na admissão da cifra
-
-O atributo de grupo `rxcifra_firmware` informa se o kernel identificou uma
-região de mapeamento direto do firmware em conflito com a reserva do pool.
-Para cada grupo populado g, sejam F₀(g) e F₁(g) as leituras inicial e final
-desse atributo. ENOENT representa o estado ausente; erros de leitura e
-valores desconhecidos representam uma observação inválida.
-
-A admissão exige ainda, para todo grupo populado, F₀(g) = F₁(g) e
-F₀(g) ∈ {ausente, inactive, clear}. Os estados conflict e unavailable
-recusam a operação. A ausência estável mantém a compatibilidade com kernels
-que não oferecem o diagnóstico. O valor inactive indica que a reserva está
-inativa. O valor clear descreve as regiões que o kernel pôde observar.
-
-A reserva de boot e a disponibilidade do atributo são globais. Para quaisquer
-grupos populados g e h, a admissão exige também F₀(g) = F₀(h). Uma observação
-parcial do atributo ou estados divergentes de ativação tornam o diagnóstico
-indeterminado. O valor explícito `error` do kernel também impede a admissão.
-
-As duas leituras são sequenciais. O predicado da cifra não cria uma reserva,
-não anexa dispositivos e não autoriza um lease de memória globalmente
-isolada de DMA. A cobertura de outras rotas e o alocador de R3 permanecem
-requisitos independentes.

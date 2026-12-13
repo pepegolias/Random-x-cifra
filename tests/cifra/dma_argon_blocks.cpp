@@ -7,7 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <vector>
-extern "C" void rx_argon2id_fill_segment_avx2(const argon2_instance_t*,argon2_position_t);
+extern "C" int rx_argon2id_fill_segment_avx2(const argon2_instance_t*,argon2_position_t);
 extern "C" void rx_argon2id_fill_segment_reference(const argon2_instance_t*,argon2_position_t);
 extern "C" void __real_rx_secure_wipe(void*,size_t);
 namespace {
