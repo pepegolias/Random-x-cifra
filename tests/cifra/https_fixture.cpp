@@ -3,8 +3,6 @@
 // policy and deliver controlled bodies in small fragments.
 #include "remote_random.hpp"
 #include "curl_api.hpp"
-#include "hardware_counter.hpp"
-#include <csignal>
 #include <curl/curl.h>
 #include <openssl/crypto.h>
 #include <cstdarg>
@@ -31,7 +29,7 @@ void policy() {
         {CURLOPT_SSL_VERIFYPEER,1},{CURLOPT_SSL_VERIFYHOST,2},{CURLOPT_FOLLOWLOCATION,0},
         {CURLOPT_MAXREDIRS,0},{CURLOPT_PROXY_SSL_VERIFYPEER,1},{CURLOPT_PROXY_SSL_VERIFYHOST,2},
         {CURLOPT_SSLVERSION,CURL_SSLVERSION_TLSv1_2},{CURLOPT_HTTP_VERSION,CURL_HTTP_VERSION_1_1},
-        {CURLOPT_HTTPGET,1},{CURLOPT_NETRC,CURL_NETRC_IGNORED},{CURLOPT_CONNECTTIMEOUT,10},
+        {CURLOPT_VERBOSE,0},{CURLOPT_HTTPGET,1},{CURLOPT_NETRC,CURL_NETRC_IGNORED},{CURLOPT_CONNECTTIMEOUT,10},
         {CURLOPT_TIMEOUT,30},{CURLOPT_FAILONERROR,1},{CURLOPT_NOSIGNAL,1},{CURLOPT_NOPROGRESS,0}})
         if(!longs.count(pair.first)||longs[pair.first]!=pair.second)fail();
     if(strings[CURLOPT_PROTOCOLS_STR]!="https"||strings[CURLOPT_REDIR_PROTOCOLS_STR]!="https"||
@@ -51,11 +49,11 @@ CurlApi::CurlApi(){
 CurlApi::~CurlApi(){}
 } }
 extern "C" {
-int __wrap_rx_direct_mlock(const void*,size_t){return 0;}
-int __wrap_rx_direct_mlockall(int){return 0;}
-cifra::tpm::Counter __wrap__ZN5cifra3tpm21next_hardware_counterEv(){
-    cifra::tpm::Counter c{};c.name.fill(0x55);c.name[0]=0;c.name[1]=0x0b;c.value=7;return c;
+int __wrap_CRYPTO_set_mem_functions(CRYPTO_malloc_fn m,CRYPTO_realloc_fn r,CRYPTO_free_fn f) {
+    void* p=m(7,"test",1);if(!p)fail();std::memcpy(p,"fixture",7);
+    p=r(p,17,"test",2);if(!p||std::memcmp(p,"fixture",7))fail();f(p,"test",3);return 1;
 }
+void __wrap_OPENSSL_cleanup(void){}
 CURLcode curl_global_init_mem(long,curl_malloc_callback m,curl_free_callback f,curl_realloc_callback r,curl_strdup_callback s,curl_calloc_callback c) {
     memory_alloc=m;memory_free=f;void* p=c(4,4);if(!p)fail();
     for(int i=0;i<16;++i)if(static_cast<unsigned char*>(p)[i])fail();

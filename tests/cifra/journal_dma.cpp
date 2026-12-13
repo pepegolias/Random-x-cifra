@@ -13,7 +13,11 @@
 
 namespace {
 using Observer = std::function<void()>;
+#ifdef RX_JOURNAL_LEGACY
 constexpr size_t record_size=cifra::IV_ASSIGNMENT_SIZE+4;
+#else
+constexpr size_t record_size=36;
+#endif
 int passed=0;
 bool inject_partial=false, partial_written=false, track_sync=false;
 unsigned sync_count=0, read_count=0;
@@ -37,9 +41,15 @@ std::vector<uint8_t> contents(const std::string& path){
 void seed(const std::string& path,const cifra::IvAssignment& a,unsigned count){
     const auto identity=a.serialize();
     std::ofstream out(path,std::ios::binary|std::ios::trunc);
+#ifdef RX_JOURNAL_LEGACY
     out.write("RXIVLG11",8);
+    const auto& id=identity;
+#else
+    out.write("RXIVLG12",8);
+    const auto id=cifra::iv_journal_detail::digest(identity);
+#endif
     for(unsigned i=0;i<count;++i){
-        out.write(reinterpret_cast<const char*>(identity.data()),identity.size());
+        out.write(reinterpret_cast<const char*>(id.data()),id.size());
         uint8_t n[4];for(unsigned j=0;j<4;++j)n[j]=uint8_t(i>>(8*j));
         out.write(reinterpret_cast<const char*>(n),sizeof(n));
     }
@@ -54,7 +64,7 @@ struct Temp {
     Temp(){char n[]="/tmp/rxc-journal-dma-XXXXXX";auto p=mkdtemp(n);require(p,"mkdtemp");path=p;}
     ~Temp(){
         // All tests create only named files in this private directory.
-        for(const auto& n:{"lock","before","commit","partial","scan","parallel","normal","malformed"})
+        for(const auto& n:{"lock","before","commit","partial","scan","parallel","normal","malformed","legacy","migrated","invalid-legacy","migrated-invalid","cancelled","legacy-link"})
             unlink((path+"/"+n).c_str());
         rmdir(path.c_str());
     }
@@ -107,14 +117,59 @@ void lock_timeout(const std::string& path,const cifra::IvAssignment& a){
     require(cifra::reserve_sequence(path,a)==1,"deadline leaked lock or consumed counter");
     success("real contended lock reaches finite 30 second deadline without mutation");
 }
+#ifndef RX_JOURNAL_LEGACY
+void migration(const std::string& root,const cifra::IvAssignment& a) {
+    const auto old=root+"/legacy", fresh=root+"/migrated", invalid=root+"/invalid-legacy";
+    const auto old_link=root+"/legacy-link", rejected=root+"/migrated-invalid";
+    const auto cancelled=root+"/cancelled";
+    auto other=a;other.user=2;const auto a_bytes=a.serialize(),b_bytes=other.serialize();
+    auto put=[](std::ofstream& out,const cifra::Bytes& identity,uint8_t seq) {
+        out.write(reinterpret_cast<const char*>(identity.data()),identity.size());
+        const char count[]={char(seq),0,0,0};out.write(count,4);
+    };
+    {std::ofstream out(old,std::ios::binary);out.write("RXIVLG11",8);
+     put(out,a_bytes,0);put(out,b_bytes,0);put(out,a_bytes,1);}
+    const auto original=contents(old);
+    must_throw([&](){reserve(old,a,[]{});},"legacy journal still used directly");
+    require(contents(old)==original,"legacy journal mutated on refusal");
+    must_throw([&](){cifra::migrate_iv_journal(old,old);},"migration accepted same path");
+    require(symlink(old.c_str(),old_link.c_str())==0,"legacy symlink fixture");
+    must_throw([&](){cifra::migrate_iv_journal(old_link,fresh);},"migration accepted symlink input");
+    require(access(fresh.c_str(),F_OK)!=0,"symlink input published a journal");
+    must_throw([&](){cifra::migrate_iv_journal(old,cancelled,[](){throw std::runtime_error("cancel");});},"migration ignored cancellation");
+    require(access(cancelled.c_str(),F_OK)!=0,"cancelled migration published a journal");
+    cifra::migrate_iv_journal(old,fresh);
+    auto bytes=contents(fresh);
+    require(bytes.size()==8+3*record_size&&std::memcmp(bytes.data(),"RXIVLG12",8)==0,"migration layout");
+    // Independent SHA-256 test vector for the exact 1044-byte synthetic assignment.
+    const uint8_t expected[]={0xaa,0x12,0xd3,0x33,0x53,0x5d,0xff,0x7e,0x15,0xed,0xd0,0xfb,0xb7,0xdd,0x04,0x03,0x6f,0x5c,0x28,0x56,0x88,0x26,0xa9,0x07,0xb5,0xa6,0x27,0xbb,0x77,0x13,0x4c,0x13};
+    require(std::memcmp(bytes.data()+8,expected,32)==0,"migration stores SHA-256 of assignment");
+    require(std::search(bytes.begin(),bytes.end(),a_bytes.begin()+20,a_bytes.end())==bytes.end(),"no raw base IV in migrated journal");
+    struct stat st{};
+    require(!stat(fresh.c_str(),&st)&&(st.st_mode&0777)==0600,"migrated mode 0600");
+    must_throw([&](){cifra::migrate_iv_journal(old,fresh);},"migration replaced existing journal");
+    require(contents(fresh)==bytes&&contents(old)==original,"migration changed its source or replaced its destination");
+    require(reserve(fresh,a,[]{})==2&&reserve(fresh,other,[]{})==1,"both sequences preserved");
+    for(bool incomplete:{false,true}) {
+        {std::ofstream out(invalid,std::ios::binary|std::ios::trunc);
+         out.write("RXIVLG11",8);put(out,a_bytes,0);put(out,b_bytes,5);if(incomplete)out.put('x');}
+        must_throw([&](){cifra::migrate_iv_journal(invalid,rejected);},"invalid legacy sequence or record accepted");
+        require(access(rejected.c_str(),F_OK)!=0,"invalid legacy state published");
+    }
+    success("offline migration preserves two histories, publishes only SHA-256, rejects corrupted/linked states");
+}
+#endif
 void all_tests(const std::string& root,const cifra::IvAssignment& a){
+#ifndef RX_JOURNAL_LEGACY
+    migration(root,a);
+#endif
     const auto normal=root+"/normal";
     require(cifra::reserve_sequence(normal,a)==0,"first legacy-signature reservation");
     require(reserve(normal,a,[]{})==1,"second observed reservation");
     auto other=a;other.user=2;
     require(reserve(normal,other,[]{})==0,"separate assignment counter");
     require(reserve(normal,a,[]{})==2,"original assignment continuation");
-    success("legacy API, format, per-assignment counters remain compatible");
+    success("reservation API and independent assignment counters work");
 
     const auto before=root+"/before";
     must_throw([&](){reserve(before,a,[](){throw std::runtime_error("cancel");});},"initial observer not applied");
@@ -155,12 +210,12 @@ void all_tests(const std::string& root,const cifra::IvAssignment& a){
     require(contents(partial)==poisoned,"invalid journal silently repaired/reset");
     success("partial append remains fail-closed; no truncation/reset or IV reuse");
 
-    const auto scan=root+"/scan";seed(scan,a,128);
+    const auto scan=root+"/scan";seed(scan,a,3700);
     const auto scan_before=contents(scan);read_count=0;max_read=0;unsigned checks_after_read=0;
     must_throw([&](){reserve(scan,a,[&](){if(read_count&&++checks_after_read==12)throw std::runtime_error("cancel scan");});},"scan cancellation not observed");
     require(read_count>=3&&max_read<=65536,"journal reads not bounded into observed chunks");
     require(contents(scan)==scan_before,"scan cancellation appended record");
-    require(cifra::reserve_sequence(scan,a)==128,"scan lock or counter not restored");
+    require(cifra::reserve_sequence(scan,a)==3700,"scan lock or counter not restored");
     success("scan/reads observe cancellation without appending; lock released");
 
     const auto malformed=root+"/malformed";seed(malformed,a,1);

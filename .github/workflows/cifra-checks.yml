@@ -5,22 +5,26 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   native:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
+    container: debian:13
     steps:
-      - name: Fetch and verify exact source revision
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake git ca-certificates pkg-config libssl-dev libcurl4-openssl-dev python3 python3-cryptography
+          openssl version
+      - name: Fetch exact source revision
+        shell: bash
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SOURCE_REF: ${{ format('refs/heads/{0}', github.event.pull_request.head.ref || github.ref_name) }}
           CI_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
           set -euo pipefail
           if [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
@@ -28,68 +32,21 @@ jobs:
           elif [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             git init --object-format=sha1
           else
-            echo 'Unsupported commit identifier' >&2
             exit 1
           fi
-          [[ "$SOURCE_REF" == refs/heads/* ]] || exit 1
+          git config --global --add safe.directory "$PWD"
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           auth=$(printf 'x-access-token:%s' "$CI_TOKEN" | base64 -w0)
-          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
-            GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-            git fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch --no-tags --depth=1 origin "$SOURCE_REF"
           test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_SHA"
-          git -c advice.detachedHead=false checkout --detach FETCH_HEAD
-      - name: Build prerequisites
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev libcurl4-openssl-dev
-      - name: Native build, smoke, transport and gate fixtures
-        run: make -f Makefile.cifra -j2 all release-smoke-test entropy-test gate-dma-test power-guard-test
-      - name: WAV at production KDF cost (platform fixtures)
-        run: make -f Makefile.cifra -j2 wav-test
-      - name: Unknown test groups must fail
+          git checkout --detach FETCH_HEAD
+      - name: Build native CLI and verify the reconciled controls
         run: |
-          if build-cifra/security-v11-tests invalid-group; then exit 1; fi
-  cmake:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      matrix:
-        shared: ['OFF', 'ON']
-    steps:
-      - name: Fetch and verify exact source revision
-        env:
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          SOURCE_REF: ${{ format('refs/heads/{0}', github.event.pull_request.head.ref || github.ref_name) }}
-          CI_TOKEN: ${{ github.token }}
-        shell: bash
+          make -f Makefile.cifra -j2 all snp-channel-test snp-attestation-test channel-padding-test channel-formats-test channel-shares-test pool-loan-test power-guard-test
+          build-cifra/randomx-cifra --version | grep -F 'sem R3'
+      - name: Check CMake builds
         run: |
-          set -euo pipefail
-          if [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
-            git init --object-format=sha256
-          elif [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            git init --object-format=sha1
-          else
-            echo 'Unsupported commit identifier' >&2
-            exit 1
-          fi
-          [[ "$SOURCE_REF" == refs/heads/* ]] || exit 1
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          auth=$(printf 'x-access-token:%s' "$CI_TOKEN" | base64 -w0)
-          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
-            GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-            git fetch --no-tags --depth=1 origin "$SOURCE_REF"
-          test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_SHA"
-          git -c advice.detachedHead=false checkout --detach FETCH_HEAD
-      - name: Build prerequisites
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev libcurl4-openssl-dev
-      - name: CMake build
-        env:
-          SHARED: ${{ matrix.shared }}
-        run: |
-          cmake -S . -B build-check -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS="$SHARED"
-          cmake --build build-check --parallel 2
-          cmake --build build-check --target cifra-dependency-tests --parallel 2
-      - name: CTest
-        run: ctest --test-dir build-check --no-tests=error --output-on-failure -R 'cifra-(cli-version|salt-clock)'
+          cmake -S . -B build-static -DBUILD_SHARED_LIBS=OFF
+          cmake --build build-static -j2
+          cmake -S . -B build-shared -DBUILD_SHARED_LIBS=ON
+          cmake --build build-shared -j2

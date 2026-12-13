@@ -112,3 +112,15 @@ Os três casos KUnit passaram. O log de boot também registrou
 `arm-v7s io-pgtable: selftest: RX pool veto passed for read and write`.
 O teste cobre tabelas geradas pelo kernel emulado. A integração do alocador
 Argon2id e a validação com periféricos físicos continuam pendentes.
+
+### Diagnóstico de firmware no candidato Intel VT-d
+
+Depois de `iommu-rx-pool.patch`, `dma-lease.patch`, `vtd-pmr.patch`
+e `vtd-host-enrollment.patch`, aplique `rxcifra-firmware.patch`.
+O atributo somente leitura `rxcifra_firmware` nos grupos IOMMU
+relata regiões diretas informadas pelos drivers que intersectam a
+reserva. `clear` é um diagnóstico, não atestação. No caminho Intel,
+regiões ACPI DMAR/RMRR conflitantes ou inválidas impedem adotar o PMR
+antes de inicializar o DMA; a verificação independe de espaço de usuário.
+A exigência do lease, a qualificação da máquina e a validação física
+de PCIe/Thunderbolt, reset e energia continuam independentes.
