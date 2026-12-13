@@ -25,7 +25,7 @@ fornecer o TPM compativel e manter o controle administrativo da hierarquia.
 
 256 verificacoes direcionadas passaram, com fixtures TPM identificadas.
 Validacao fisica TPM, roundtrip integral e entre hosts permanecem pendentes.
-Formato RXCIFR16 para novos arquivos (leitura RXCIFR15 preservada), memoria 1 GiB principal/256 MiB cache, quatro passes e demais
+Formato RXCIFR17 para novos arquivos (leitura RXCIFR15/16 preservada), memoria 1 GiB principal/256 MiB cache, quatro passes e demais
 protecoes preservados. Pacotes anteriores preservados; sem migracao automatica.
 
 Compile em source: make -f Makefile.cifra. Testes TPM de protocolo:
@@ -101,3 +101,19 @@ abra arquivos novos. As demais exigências da revisão, incluindo
 Shadow Stack CET, topologia de CPU, RAMFS para saídas sensíveis e
 provisionamento TPM quando exigido, **não** foram desativadas. O
 ambiente real de produção ainda precisa ser validado.
+
+## Testes de formato e de ponta a ponta
+
+`make -f Makefile.cifra offline-test` confere componentes offline, incluindo
+a serialização e os vetores do formato. Não roda um seal real. Para testar
+o CLI de produção, use um host já provisionado (incluindo pepper, política
+assinada, TPM, serviço de tempo e controles do perfil da variante), rede
+para o padding e um diretório RAMFS privado:
+
+```sh
+make -f Makefile.cifra qualified-test RXC_TEST_RAMFS=/caminho/ramfs-privado
+```
+
+O teste real cria arquivos temporários no RAMFS, confere o cabeçalho
+RXCIFR17 de 2.560 bytes, os quatro passes, o padding e a recuperação
+byte por byte. Falha de pré-requisito não conta como teste aprovado.
