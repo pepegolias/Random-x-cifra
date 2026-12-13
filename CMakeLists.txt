@@ -35,7 +35,7 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES 
 endif()
 add_compile_options(-fstack-protector-strong -fcf-protection=full -fstack-usage)
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,noexecstack")
-set_source_files_properties(src/split_consume.S PROPERTIES LANGUAGE C)
+set_source_files_properties(src/split_consume.S src/argon2_vector_clear.S cifra/execution_integrity_stamp.S PROPERTIES LANGUAGE C)
 
 set(randomx_sources
 src/aes_hash.cpp
@@ -73,6 +73,7 @@ src/direct_syscalls.c
 src/direct_syscall_raw.c
 src/split_crypto.cpp
 src/split_consume.S
+src/argon2_vector_clear.S
 src/wide_state.cpp
 src/argon2id_fill.c
 src/instructions_portable.cpp
