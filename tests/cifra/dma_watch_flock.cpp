@@ -111,3 +111,10 @@ int main() {
 
 // CPU-only pool entry point shares this fixture's synthetic allocator.
 extern "C" void* __wrap_rx_secure_alloc_secret(size_t n) { return __wrap_rx_secure_alloc(n); }
+
+extern "C" void* __wrap_rx_dma_reservation_acquire(size_t n) {
+    return __wrap_rx_secure_alloc(n);
+}
+extern "C" void __wrap_rx_dma_reservation_release(void* p, size_t) {
+    __wrap_rx_secure_free(p);
+}

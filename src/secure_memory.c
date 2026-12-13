@@ -13,10 +13,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -37,9 +39,14 @@ static const char* thp_policy = "not-inspected";
 struct allocation { size_t length; size_t payload; uint64_t magic; };
 #define RX_ALLOCATION_MAGIC UINT64_C(0x5258435345433931)
 
-static void zero_bytes(void* memory, size_t size) {
+static inline void zero_bytes(void* memory, size_t size) {
+#if defined(RXC_HERMETIC_BUILD) && defined(__x86_64__)
+    // Keep the final zero pass in-line in the hermetic executable.
+    __asm__ __volatile__("cld; rep stosb" : "+D"(memory), "+c"(size) : "a"(0) : "memory", "cc");
+#else
     explicit_bzero(memory, size);
     __asm__ __volatile__("" : : "r"(memory) : "memory");
+#endif
 }
 
 void rx_security_fatal(const char* message) {
@@ -253,6 +260,29 @@ int rx_secure_protect(void* memory, size_t size) {
     return 0;
 }
 
+static pthread_once_t ksm_probe_once=PTHREAD_ONCE_INIT;
+static int ksm_advice_absent;
+static void observe_ksm_support(void){
+    // Probe only a disposable anonymous page, never any live secret or DMA
+    // mapping. A kernel that does support KSM accepts MADV_MERGEABLE here.
+    void* cell=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    if(cell==MAP_FAILED)return;
+    int rc=madvise(cell,4096,MADV_MERGEABLE), saved=errno;
+    if(munmap(cell,4096))return;
+    if(rc<0&&saved==EINVAL)ksm_advice_absent=1;
+}
+int rx_require_unmergeable(void* memory,size_t bytes){
+    if(!rx_direct_madvise(memory,bytes,MADV_UNMERGEABLE))return 0;
+    if(errno!=EINVAL)return -1;
+    // EINVAL alone is not enough: special VMAs may reject advice even on a
+    // host with KSM. Also refuse a process-wide merge request (Linux 6.4+).
+    if(pthread_once(&ksm_probe_once,observe_ksm_support)||!ksm_advice_absent){
+        errno=ENOTSUP;return -1;
+    }
+    const int merge=prctl(PR_GET_MEMORY_MERGE,0,0,0,0);
+    if(merge==0||(merge<0&&errno==EINVAL))return 0;
+    errno=ENOTSUP;return -1;
+}
 void* rx_secure_alloc(size_t size) {
     if (rx_security_init()) return NULL;
     if (!size) size = 1;
@@ -289,7 +319,7 @@ static void close_mapping_stream(void* opaque) {
     struct mapping_stream* stream = opaque;
     stream->close_result = fclose(stream->file);
 }
-static int verify_secret_mapping(void* base, size_t length) {
+static int verify_secret_mapping(void* base, size_t length, int reserved) {
     FILE* input = fopen("/proc/self/smaps", "re");
     if (!input) return -1;
     char line[1024];
@@ -302,8 +332,10 @@ static int verify_secret_mapping(void* base, size_t length) {
         if (sscanf(line, "%lx-%lx", &first, &last) == 2)
             selected = first == (uintptr_t)base && last-first == length;
         if (selected && !strncmp(line, "VmFlags:", 8)) {
-            verified = strstr(line, " lo ") && strstr(line, " dd ") &&
-                       strstr(line, " nh ") && strstr(line, " dc ");
+            verified = strstr(line, " dd ") && strstr(line, " nh ") && strstr(line, " dc ") &&
+                       !strstr(line, " mg ") &&
+                       (reserved ? (strstr(line, " io ") && strstr(line, " pf ") &&
+                                    strstr(line, " de ")) : strstr(line, " lo ") != NULL);
             break;
         }
     }
@@ -364,7 +396,8 @@ void* rx_secure_alloc_secret(size_t size) {
     if (rx_direct_madvise(pending.base, length, MADV_NOHUGEPAGE) ||
         rx_direct_madvise(pending.base, length, MADV_DONTDUMP) ||
         rx_direct_madvise(pending.base, length, MADV_DONTFORK)) goto finished;
-    if (verify_secret_mapping(pending.base, length)) goto finished;
+    if (rx_require_unmergeable(pending.base, length) ||
+        verify_secret_mapping(pending.base, length, 0)) goto finished;
     {
         int owned = pending.fd;
         pending.fd = -1; /* Linux close errors are never retried. */
@@ -385,6 +418,7 @@ finished:
     pthread_cleanup_pop(1); /* Close/unmap on failure; unlock on every path. */
     return result;
 }
+
 
 void rx_secure_free(void* memory) {
     if (!memory) return;

@@ -1,4 +1,5 @@
 #include "memory_pool.hpp"
+#include "argon2_dram.hpp"
 #include "secure_memory.hpp"
 #include "platform_dma.hpp"
 #include "dma_watch.hpp"
@@ -83,6 +84,17 @@ bool within_budget(uint64_t physical,uint64_t available,uint64_t cap,uint64_t cu
     return physical>0 && need<=ceiling && available>=need && memlock>=need &&
            (cap==UINT64_MAX || (current<=ceiling && need<=ceiling-current));
 }
+bool detail::PoolLoan::borrow(size_t bytes) noexcept {
+    if (outstanding() || !bytes || bytes > POOL_BYTES) return false;
+    bytes_ = bytes;
+    return true;
+}
+bool detail::PoolLoan::give_back(void* pool, void* returned, size_t bytes,size_t trailing) noexcept {
+    if (!outstanding() || !pool || returned != pool || bytes != bytes_ || trailing>4096) return false;
+    rx_secure_wipe(pool, bytes_+trailing);
+    bytes_ = 0;
+    return true;
+}
 Operation* Operation::current(){return active;}
 Operation::Operation() {
     if(active)return;
@@ -132,11 +144,19 @@ Operation::Operation() {
         dma_status = rx_dma_preflight();
         if(dma_status) throw std::runtime_error(rx_dma_error_message(dma_status));
         monitor_->check();
-        pool_=rxsecure::allocate_secret(POOL_BYTES);
+        // A variante sem R3 protege a memória no processo; não abre o
+        // provedor físico e não afirma exclusão global de DMA.
+        reservation_=rxsecure::allocate_secret(POOL_RESERVATION_BYTES);
+        auto* base=static_cast<uint8_t*>(reservation_);
+        pool_=base+dram::GuardBytes;
+        dram::seed_guard(base,dram::Top);
+        dram::seed_guard(base+POOL_RESERVATION_BYTES-dram::GuardBytes,dram::Bottom);
+        check_dram_guards();
+        ecc_=dram::ecc_reported_active();
         monitor_->check();
         active=this;
     }catch(...) {
-        if(pool_){rx_secure_free(pool_);pool_=nullptr;}
+        if(reservation_){rx_secure_free(reservation_);reservation_=pool_=nullptr;}
         leave_queue(this);if(lock_>=0)::close(lock_);
         if(owner_){std::lock_guard<std::mutex> lock(queue_mutex);occupied=false;}
         throw;
@@ -144,9 +164,16 @@ Operation::Operation() {
 }
 Operation::~Operation() {
     if(!owner_)return;
-    if(borrowed_)rx_security_fatal("Matriz ainda emprestada ao encerrar o pool");
-    rx_secure_free(pool_);active=nullptr;::close(lock_);
+    if(loan_.outstanding())rx_security_fatal("Matriz ainda emprestada ao encerrar o pool");
+    rx_secure_free(reservation_);active=nullptr;::close(lock_);
     std::lock_guard<std::mutex> lock(queue_mutex);occupied=false;
+}
+void Operation::check_dram_guards() const{
+    if(!reservation_)throw std::runtime_error("Reserva DRAM ausente");
+    auto* base=static_cast<const uint8_t*>(reservation_);
+    const bool head=dram::guard_intact(base,dram::Top);
+    const bool tail=dram::guard_intact(base+POOL_RESERVATION_BYTES-dram::GuardBytes,dram::Bottom);
+    if(!(head&tail))throw std::runtime_error("Sentinela da matriz Argon2id alterada");
 }
 void Operation::check_dma() {
     std::lock_guard<std::mutex> lock(monitor_mutex_);
@@ -158,15 +185,23 @@ void Operation::check_current_dma() {
     active->check_dma();
 }
 void* Operation::borrow(size_t bytes) {
-    if(!active||active->borrowed_||bytes>POOL_BYTES||!bytes)
+    if(!active || active->loan_.outstanding() || bytes>POOL_BYTES || !bytes)
         throw std::runtime_error("Pedido fora do pool Argon2id");
     check_current_dma();
-    active->borrowed_=true;return active->pool_;
+    active->check_dram_guards();
+    if (!active->loan_.borrow(bytes)) rx_security_fatal("Emprestimo de matriz invalido");
+    return active->pool_;
 }
-void Operation::give_back(void* p,size_t bytes) noexcept {
-    if(!active||p!=active->pool_||!active->borrowed_)rx_security_fatal("Devolucao de matriz invalida");
-    rx_secure_wipe(p,bytes);active->borrowed_=false;
+void Operation::give_back(void* p,size_t bytes,size_t trailing) noexcept {
+    if(!active || !active->loan_.give_back(active->pool_, p, bytes,trailing))
+        rx_security_fatal("Devolucao de matriz invalida");
 }
-Matrix::Matrix(size_t n):p_(scope_.borrow(n)),n_(n){}
-Matrix::~Matrix(){scope_.give_back(p_,n_);}
+Matrix::Matrix(size_t n):n_(n){
+    uint8_t draw=0;rx_secure_random(&draw,1);
+    offset_=size_t(1+(draw&7u))*64;
+    base_=scope_.borrow(n);
+    p_=static_cast<uint8_t*>(base_)+offset_;
+}
+Matrix::~Matrix(){scope_.give_back(base_,n_,offset_);}
+
 }
