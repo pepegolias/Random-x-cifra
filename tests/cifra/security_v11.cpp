@@ -101,7 +101,7 @@ void gate(){
     check(cifra::verify_pow(e),"PoW and keyed preflight succeed");
     auto bytes=e.serialize();check(bytes.size()==cifra::HEADER_SIZE+48,"canonical empty envelope length");
     auto parsed=cifra::Envelope::parse(bytes);check(parsed.serialize()==bytes,"canonical serialization roundtrip");
-    for(uint32_t version:{cifra::FORMAT_VERSION,cifra::PQ_FORMAT_VERSION,cifra::GRAPH_FORMAT_VERSION}){
+    for(uint32_t version:{cifra::FORMAT_VERSION,cifra::PQ_FORMAT_VERSION,cifra::GRAPH_FORMAT_VERSION,cifra::WIDE_FORMAT_VERSION}){
         auto padded=e;padded.version=version;padded.padded=true;padded.gpu_stream29=true;
         padded.plain_size=1024;padded.ciphertext.resize(1024);
         const auto wire=padded.serialize();const auto read=cifra::Envelope::parse(wire);
@@ -131,6 +131,25 @@ void gate(){
         rejects([&](){cifra::unlock(bad,key,target,output,access,true);},"modified header rejected before Argon2/RandomX");
         check(output==cifra::Bytes({7,8,9}),"plaintext output untouched on preflight failure");
     }
+    auto wide=e;wide.version=cifra::WIDE_FORMAT_VERSION;
+    wide.root_nonce.fill(0x41);wide.kdk_nonce.fill(0x42);
+    cifra::prepare_gate(wide,access);
+    const auto wide_wire=wide.serialize();
+    auto wide_read=cifra::Envelope::parse(wide_wire);
+    check(wide_wire.size()==2624+32&&wide_read.root_nonce==wide.root_nonce&&
+          wide_read.kdk_nonce==wide.kdk_nonce&&wide_read.serialize()==wide_wire,
+          "v18 canonical header preserves both CSPRNG fields");
+    cifra::verify_gate(wide_read,access);
+    for(size_t offset:{2520ul,2551ul,2552ul,2583ul}){
+        auto changed=wide_wire;changed[offset]^=1;
+        auto bad=cifra::Envelope::parse(changed);
+        cifra::SecretKey key(1280);cifra::Target target;cifra::Bytes output{7,8,9};
+        rejects([&](){cifra::unlock(bad,key,target,output,access,true);},
+                "v18 nonce alteration rejected before costly work");
+        check(output==cifra::Bytes({7,8,9}),"v18 rejected file does not release plaintext");
+    }
+    auto relabeled=wide_wire;relabeled[7]='7';relabeled[8]=17;
+    rejects([&](){cifra::Envelope::parse(relabeled);},"v18 cannot be relabeled to v17");
     auto bad_mac=e;bad_mac.gate[31]^=1;
     rejects([&](){cifra::verify_gate(bad_mac,access);},"valid PoW with wrong header MAC rejected");
     auto next=cifra::sign_policy(2,authority.secret,4);cifra::advance_policy(next);
@@ -176,6 +195,94 @@ void cipher(){
     check(cifra::ctr(cipher,iv,encrypted)==plain,"1024-byte CTR full block and tail roundtrip");
     cifra::Block block;block[1023]=17;auto c=cipher.encrypt(block);auto p=cipher.decrypt(c);
     check(same(p.data(),block.data(),block.size()),"320-round Feistel inverse retained");
+}
+cifra::Bytes reveal_fixture(const rxsecure::Split& split){
+    cifra::Bytes out(split.size()),zero(split.size());
+    split.xor_into(out.data(),zero.data(),0,out.size());return out;
+}
+cifra::Bytes wide_reference(uint8_t purpose,const cifra::Bytes& key,
+                            const rxsecure::WideNonce& nonce,const cifra::Bytes& context){
+    const size_t size=purpose>=4?32:1280;
+    cifra::Bytes out;
+    for(size_t i=0;i<(size+63)/64;++i){
+        cifra::Bytes transcript(128);
+        std::memcpy(transcript.data(),"RXC/WIDE",8);
+        transcript[8]=18;transcript[9]=purpose;transcript[10]=uint8_t(i);
+        std::copy(nonce.begin(),nonce.end(),transcript.begin()+16);
+        cifra::store64(transcript.data()+48,context.size());
+        transcript.insert(transcript.end(),key.begin(),key.end());
+        transcript.insert(transcript.end(),context.begin(),context.end());
+        uint8_t block[64];
+        if(blake2b(block,64,transcript.data(),transcript.size(),nullptr,0))throw std::runtime_error("reference BLAKE2b");
+        out.insert(out.end(),block,block+std::min(size-out.size(),size_t(64)));
+    }
+    return out;
+}
+void wide(){
+    using namespace cifra;
+    using rxsecure::WideRole;
+    const rxsecure::WideNonce nonce{{1,2,3,4}};
+    Bytes raw(1280);for(size_t i=0;i<raw.size();++i)raw[i]=uint8_t(i*17+i/256);
+    rxsecure::Split key(1280);key.set(0,raw.data(),raw.size());
+    Bytes context{1,2,3,4,5};
+    auto derive=[&](WideRole role,const rxsecure::Split& x,const rxsecure::WideNonce& n,const Bytes& data){
+        return rxsecure::derive_wide_v18(role,x,n,data.data(),data.size());
+    };
+    for(unsigned role=1;role<=5;++role){
+        check(reveal_fixture(derive(WideRole(role),key,nonce,context))==wide_reference(role,raw,nonce,context),
+              "each v18 role matches a separate BLAKE2b transcript reference");
+    }
+    const auto baseline=reveal_fixture(derive(WideRole::kdk,key,nonce,context));
+    auto different_nonce=nonce;different_nonce[31]^=1;
+    check(reveal_fixture(derive(WideRole::kdk,key,different_nonce,context))!=baseline,"public diversification participates");
+    check(reveal_fixture(derive(WideRole::kdk,key,nonce,Bytes{1,2,3,4,6}))!=baseline,"context participates");
+    for(const auto role:{WideRole::root,WideRole::kdk,WideRole::dek}){
+        const auto expected=reveal_fixture(derive(role,key,nonce,context));
+        for(size_t chunk=0;chunk<20;++chunk){
+            const size_t pos=chunk*64+63;
+            const uint8_t changed=raw[pos]^1;
+            key.set(pos,&changed,1);
+            const auto attempt=reveal_fixture(derive(role,key,nonce,context));
+            bool all_changed=true;
+            for(size_t i=0;i<20;++i)
+                all_changed&=!same(expected.data()+64*i,attempt.data()+64*i,64);
+            check(all_changed,"mutation in every secret segment affects every output block");
+            key.set(pos,raw.data()+pos,1);
+        }
+    }
+    Salt salt;salt.fill(0x73);
+    const Key old=initial_state(key,salt), modern=initial_state_v18(key,salt,nonce);
+    const auto expected=wide_reference(1,raw,nonce,Bytes(old.begin(),old.end()));
+    check(same(modern.data(),expected.data(),modern.size()),"actual v18 initial state uses entire key and legacy salt transcript");
+    check(same(initial_state_v18(key,salt,nonce).data(),modern.data(),modern.size()),"same inputs recover same root despite fresh in-memory masks");
+
+    Envelope e=envelope();e.version=WIDE_FORMAT_VERSION;e.root_nonce=nonce;e.kdk_nonce=different_nonce;
+    const Bytes plain(1093,0x7a);e.plain_size=plain.size();
+    context=work_block(e);
+    const auto keys_for=[&](const Envelope& f){
+        auto split=derive(WideRole::kdk,key,f.kdk_nonce,Bytes{9,1,7}); // synthetic pre-Argon state/context
+        const auto b=work_block(f);
+        return rxsecure::partition_keys_v18(std::move(split),f.kdk_nonce,b.data(),b.size());
+    };
+    auto keys=keys_for(e);
+    auto raw_kdk=reveal_fixture(derive(WideRole::kdk,key,e.kdk_nonce,Bytes{9,1,7}));
+    check(reveal_fixture(keys.dek)==wide_reference(3,raw_kdk,e.kdk_nonce,context)&&
+          reveal_fixture(keys.mac)==wide_reference(4,raw_kdk,e.kdk_nonce,context)&&
+          reveal_fixture(keys.aead)==wide_reference(5,raw_kdk,e.kdk_nonce,context),
+          "real partition consumes whole KDK and separates all output purposes");
+    Cipher cipher(keys.dek);
+    e.ciphertext=pq_stream(keys.aead,e.challenge,ctr(cipher,e.iv,plain));
+    e.tag=pq_tag(keys.mac,e.base(),{},e.ciphertext);
+    const auto recovered=Envelope::parse(e.serialize());
+    auto restored=keys_for(recovered);
+    const auto tag=pq_tag(restored.mac,recovered.base(),{},recovered.ciphertext);
+    check(same(tag.data(),recovered.tag.data(),tag.size()),"fresh partition authenticates serialized v18");
+    Cipher decrypt(restored.dek);
+    check(e.ciphertext!=plain&&ctr(decrypt,recovered.iv,pq_stream(restored.aead,recovered.challenge,recovered.ciphertext))==plain,
+          "v18 partition + Feistel CTR + authenticated ChaCha20 encrypt/decrypt full block and tail");
+    auto tampered=recovered;tampered.ciphertext.back()^=1;
+    const auto tampered_tag=pq_tag(restored.mac,tampered.base(),{},tampered.ciphertext);
+    check(!same(tampered_tag.data(),tampered.tag.data(),tampered.tag.size()),"modified v18 ciphertext fails tag");
 }
 void aead(){
     rxsecure::Array<uint8_t,32> raw{};rxsecure::Split key(32);key.set(0,raw.data(),32);
@@ -355,6 +462,7 @@ int main(int argc,char** argv){try{
     if(group=="budget"||group=="all")budget();
     if(group=="cipher"||group=="all")cipher();
     if(group=="aead"||group=="all")aead();
+    if(group=="wide"||group=="all")wide();
     if(group=="pool")pool();
     if(!checks)throw std::invalid_argument("Grupo desconhecido ou sem verificacoes: "+group);
     std::cout<<"PASS: "<<checks<<" checks; synthetic fixtures, not real HSM/keyring/page-lock certification\n";return 0;

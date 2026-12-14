@@ -25,7 +25,7 @@ fornecer o TPM compativel e manter o controle administrativo da hierarquia.
 
 256 verificacoes direcionadas passaram, com fixtures TPM identificadas.
 Validacao fisica TPM, roundtrip integral e entre hosts permanecem pendentes.
-Formato RXCIFR17 para novos arquivos (leitura RXCIFR15/16 preservada), memoria 1 GiB principal/256 MiB cache, quatro passes e demais
+O formato dessa revisão histórica era RXCIFR17 (leitura RXCIFR15/16 preservada), memória 1 GiB principal/256 MiB cache, quatro passes e demais
 protecoes preservados. Pacotes anteriores preservados; sem migracao automatica.
 
 Compile em source: make -f Makefile.cifra. Testes TPM de protocolo:
@@ -95,7 +95,7 @@ canal facultativo AMD SEV-SNP. Ela **não solicita a reserva R3**. O
 código com R3 fica no [repositório separado](https://github.com/pedrotavaresbj42-gif/Chatgpt-burro-fdp).
 Veja [DEPLOYMENT-DMA.md](DEPLOYMENT-DMA.md).
 
-Novos arquivos do CLI usam RXCIFR17. O leitor suporta RXCIFR15/16/17
+Novos arquivos do CLI usam [RXCIFR18](equacoes-cifra-v0.18.md), com derivação larga própria e nonces públicos autenticados. O leitor suporta RXCIFR15/16/17/18
 sob as regras de cada formato; não espere que o executável antigo
 abra arquivos novos. As demais exigências da revisão, incluindo
 Shadow Stack CET, topologia de CPU, RAMFS para saídas sensíveis e
@@ -115,5 +115,5 @@ make -f Makefile.cifra qualified-test RXC_TEST_RAMFS=/caminho/ramfs-privado
 ```
 
 O teste real cria arquivos temporários no RAMFS, confere o cabeçalho
-RXCIFR17 de 2.560 bytes, os quatro passes, o padding e a recuperação
+RXCIFR18 de 2.624 bytes, os quatro passes, o padding e a recuperação
 byte por byte. Falha de pré-requisito não conta como teste aprovado.
