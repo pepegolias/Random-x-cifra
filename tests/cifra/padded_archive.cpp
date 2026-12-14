@@ -12,7 +12,7 @@ int main(){try{
     const Bytes key(32,0x71),wrong(32,0x72);
     Envelope e;
     e.day=20261212;e.group=e.user=e.policy.epoch=1;e.policy.lanes=e.policy.cache_lanes=4;
-    e.version=GRAPH_FORMAT_VERSION;e.plain_size=5;e.ciphertext={5,4,3,2,1};
+    e.version=WIDE_FORMAT_VERSION;e.plain_size=5;e.ciphertext={5,4,3,2,1};
     const auto first=e.serialize();
     e.plain_size=7;e.ciphertext={1,2,3,4,5,6,7};
     const auto second=e.serialize();
