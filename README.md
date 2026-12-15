@@ -1,6 +1,6 @@
 # Fork local RandomX-Cifra 8.0.0
 
-O protocolo modificado está documentado em [README-CIFRA.md](README-CIFRA.md), [equacoes-cifra-v0.9.md](equacoes-cifra-v0.9.md) e [protocol.md](protocol.md). Compilação offline: `make -f Makefile.cifra`. O texto abaixo documenta o projeto RandomX original; as fórmulas normativas deste fork são as v0.9.
+A variante sem R3 grava RXCIFR18. Veja [README-CIFRA.md](README-CIFRA.md), [protocol.md](protocol.md) e as [equações v0.18](equacoes-cifra-v0.18.md). Compilação offline: `make -f Makefile.cifra`. O texto abaixo documenta o projeto RandomX original.
 
 ---
 

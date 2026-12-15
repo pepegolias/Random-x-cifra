@@ -1,4 +1,6 @@
 #include "remote_random.hpp"
+#include "cifra.hpp"
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -88,5 +90,15 @@ void fill(uint8_t* output,size_t count,const volatile std::sig_atomic_t* stopped
     if(check)check();
     if(stopped&&*stopped)throw std::runtime_error("Geracao interrompida; nenhuma saida criada");
     std::memcpy(output,bytes.data(),count);
+}
+SealNonces wide_nonces(const volatile std::sig_atomic_t* stopped,
+                       const std::function<void()>& check) {
+    constexpr auto n=std::tuple_size<rxsecure::WideNonce>::value;
+    std::array<uint8_t,2*n> bytes{};
+    fill(bytes.data(),bytes.size(),stopped,check);
+    SealNonces nonces{};
+    std::copy_n(bytes.begin(),n,nonces.root.begin());
+    std::copy_n(bytes.begin()+n,n,nonces.kdk.begin());
+    return nonces;
 }
 } }

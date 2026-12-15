@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real RXCIFR17 CLI acceptance. Requires a qualified host and live services."""
+"""Real RXCIFR18 CLI acceptance. Requires a qualified host and live services."""
 import argparse
 import os
 from pathlib import Path
@@ -10,15 +10,15 @@ import tempfile
 
 def check_envelope(blob, plain_length):
     # Independent wire expectations, not values imported from the writer.
-    if len(blob) < 2560 + 32 or blob[:8] != b"RXCIFR17":
-        raise ValueError("expected RXCIFR17 with a 2560-byte header and 32-byte tag")
+    if len(blob) < 2624 + 32 or blob[:8] != b"RXCIFR18":
+        raise ValueError("expected RXCIFR18 with a 2624-byte header and 32-byte tag")
     version, memory, passes, lanes = struct.unpack_from("<IIII", blob, 8)
-    if (version, memory, passes) != (17, 1048576, 4) or not 4 <= lanes <= 64:
-        raise ValueError("unexpected RXCIFR17 KDF profile")
+    if (version, memory, passes) != (18, 1048576, 4) or not 4 <= lanes <= 64:
+        raise ValueError("unexpected RXCIFR18 KDF profile")
     padded_length = 1024 * ((plain_length + 8) // 1024 + 1)
     if struct.unpack_from("<Q", blob, 24)[0] != (1 << 63) | padded_length:
         raise ValueError("incorrect padded length or unexpected KDF profile flag")
-    if len(blob) != 2560 + padded_length + 32:
+    if len(blob) != 2624 + padded_length + 32:
         raise ValueError("incorrect envelope length")
     if struct.unpack_from("<IIII", blob, 1352) != (20261213, 1, 7, 0):
         raise ValueError("unexpected IV assignment context/sequence")
@@ -37,7 +37,7 @@ def main():
     if ramfs.stat().st_uid != os.getuid() or ramfs.stat().st_mode & 0o077:
         parser.error("--ramfs must be private and owned by the executing account")
 
-    with tempfile.TemporaryDirectory(prefix="rxc17-", dir=ramfs) as tmp:
+    with tempfile.TemporaryDirectory(prefix="rxc18-", dir=ramfs) as tmp:
         root = Path(tmp)
 
         def cli(*opts):
@@ -47,7 +47,7 @@ def main():
                 raise RuntimeError(f"{opts[0]} failed ({p.returncode}): {p.stderr.strip()}")
             return p.stdout
 
-        plain = bytes(range(256)) * 8 + b"RXCIFR17\0\xff"
+        plain = bytes(range(256)) * 8 + b"RXCIFR18\0\xff"
         for name, data in [("plain", plain), ("chosen", os.urandom(1280)),
                            ("central", os.urandom(1024)), ("salt", os.urandom(1280))]:
             fd = os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -65,7 +65,7 @@ def main():
         if len(target) != 1280 or target in blob:
             raise RuntimeError("target must remain separate from the envelope")
         info = cli("info", "--in", "file.rxc")
-        if "Formato: RXCIFR17" not in info or "ChaCha20 + HMAC-SHA512/256" not in info:
+        if "Formato: RXCIFR18" not in info or "ChaCha20 + HMAC-SHA512/256" not in info:
             raise RuntimeError("info does not match the written envelope")
         cli("unlock", "--in", "file.rxc", "--out", "opened", "--key", "key", "--target", "target")
         if (root / "opened").read_bytes() != plain:
@@ -73,7 +73,7 @@ def main():
         for name in ("key", "target", "opened"):
             if (root / name).stat().st_mode & 0o777 != 0o600:
                 raise RuntimeError(f"wrong mode for {name}")
-    print("PASS: real RXCIFR17 seal -> unlock, header, padding and file permissions")
+    print("PASS: real RXCIFR18 seal -> unlock, header, padding and file permissions")
 
 
 if __name__ == "__main__":

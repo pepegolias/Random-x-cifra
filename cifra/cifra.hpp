@@ -26,8 +26,16 @@ using IV = Block;
 constexpr uint32_t MEMORY_KIB = 1048576, PASSES = 4, LANES = 4, ROUNDS = 320;
 constexpr size_t HEADER_SIZE = 2560, IV_ASSIGNMENT_SIZE = 1044, MAX_PLAIN = 64 * 1024 * 1024;
 constexpr size_t MAX_PAYLOAD = MAX_PLAIN + 1024;
-constexpr size_t MAX_ENVELOPE = HEADER_SIZE + MAX_PAYLOAD + 48;
-constexpr uint32_t FORMAT_VERSION = 15, PQ_FORMAT_VERSION = 16, GRAPH_FORMAT_VERSION = 17;
+constexpr uint32_t FORMAT_VERSION = 15, PQ_FORMAT_VERSION = 16, GRAPH_FORMAT_VERSION = 17,
+                   WIDE_FORMAT_VERSION = 18;
+constexpr size_t WIDE_HEADER_SIZE = HEADER_SIZE + 2 * std::tuple_size<rxsecure::WideNonce>::value;
+constexpr size_t MAX_ENVELOPE = WIDE_HEADER_SIZE + MAX_PAYLOAD + 32;
+constexpr size_t header_size(uint32_t version) {
+    return version==WIDE_FORMAT_VERSION?WIDE_HEADER_SIZE:HEADER_SIZE;
+}
+constexpr bool graph_format(uint32_t version) {
+    return version==GRAPH_FORMAT_VERSION||version==WIDE_FORMAT_VERSION;
+}
 static_assert(MEMORY_KIB>=65536 && PASSES>=4 && LANES>=1,"Security floor");
 
 void wipe(void* data, size_t size) noexcept;
@@ -43,6 +51,7 @@ Block compress1024(const Block& x, const Block& y);
 // Initial BLAKE2b/H' + RFC compression, without the Argon2 memory matrix.
 // All 1280 bytes of K and s enter separate length-delimited fields.
 Key initial_state(const SecretKey& key, const Salt& salt);
+Key initial_state_v18(const SecretKey& key,const Salt& salt,const rxsecure::WideNonce& nonce);
 
 // Generic internal KDF also used for independent tests; containers fix all costs.
 void argon2id(const uint8_t* key, size_t key_size, const uint8_t* salt,
@@ -103,6 +112,7 @@ struct Envelope {
     uint32_t day = 0, group = 0, user = 0, sequence = 0;
     IV iv{};
     Policy policy;
+    rxsecure::WideNonce root_nonce{}, kdk_nonce{}; // public, authenticated; v18 only
     uint64_t pow_nonce=0;
     Hash gate{};
     Bytes ciphertext;
@@ -112,16 +122,20 @@ struct Envelope {
 };
 
 Bytes work_block(const Envelope& envelope);
-// One protocol. A fresh salt/challenge and external IV assignment are mandatory.
+struct SealNonces {
+    rxsecure::WideNonce root, kdk;
+};
+// Callers supply two fresh public RXCIFR18 nonces for each seal. The CLI
+// requests both from csprng.xyz; the library never requests them itself.
+// A fresh salt/challenge and external IV assignment are also mandatory.
 // API callers must allocate a unique sequence for each assignment; the CLI
 // does so in a locked, durable external journal, including failed encryptions.
 // The target is returned separately, only on success; keep it secret.
 // K*, raw RandomX output and M are transient and never serialized.
 Envelope seal(Envelope envelope, const SecretKey& key, const Bytes& plain,
               Target& secret_target, const IvAssignment& assignment,
-              uint32_t sequence, const Access& access, bool portable = false);
-Envelope seal(Envelope,const SecretKey&,const Bytes&,Target&,const IvAssignment&,
-              uint32_t,const Access&,bool,const std::function<void()>&);
+              uint32_t sequence, const Access& access, const SealNonces& nonces,
+              bool portable = false, const std::function<void()>& check = {});
 // Requires both external credentials; always recomputes Argon2id and RandomX.
 // Target comparison and authentication precede all plaintext recovery.
 // On false, `plain` is untouched. Target is a derived credential, not an
