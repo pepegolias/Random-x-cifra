@@ -260,6 +260,7 @@ RFC 2627, nao seu protocolo completo de KEKs.
 Um unico fluxo: chave + salt -> BLAKE2b/H' -> XOR -> estado -> RandomX ->
 compara target secreto -> Argon2id/KDK -> derivacao larga -> autentica -> CTR.
 RXCIFR18 usa derivacao propria BLAKE2b-512: DEK (1280 bytes), MAC e ChaCha20 (32 bytes cada).
+seal busca os dois nonces publicos em csprng.xyz; unlock le os nonces do arquivo.
 KDK e destruida antes da cifra de dados; DEK nunca e entrada do Argon2id.
 Chave ativa, KDK, DEK, chave MAC e mascaras usam dois fragmentos XOR na RAM.
 A chave tem 1280 bytes. O target de 1280 bytes e gerado durante seal, salvo
@@ -697,12 +698,13 @@ static int run_main(int argc,char** argv){
             }
             if(stopped)return 130;
             output_check();
+            const auto nonces=cifra::remote::wide_nonces(nullptr,output_check);
             std::array<uint8_t,RX_SALT_VM_ID_BYTES> before{},after{};
             const int generation=rx_salt_generation_id(before.data());
             if(generation!=0&&generation!=1)throw std::runtime_error("Geracao da VM nao verificada");
             uint32_t sequence=cifra::reserve_sequence(state_path,assignment,output_check);
             std::cerr<<"IV reservado. Cifrando arquivo...\n";
-            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,true,output_check);
+            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,nonces,true,output_check);
             if(stopped)return 130;
             output_check();
             auto encoded=e.serialize();

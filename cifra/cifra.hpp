@@ -122,16 +122,20 @@ struct Envelope {
 };
 
 Bytes work_block(const Envelope& envelope);
-// One protocol. A fresh salt/challenge and external IV assignment are mandatory.
+struct SealNonces {
+    rxsecure::WideNonce root, kdk;
+};
+// Callers supply two fresh public RXCIFR18 nonces for each seal. The CLI
+// requests both from csprng.xyz; the library never requests them itself.
+// A fresh salt/challenge and external IV assignment are also mandatory.
 // API callers must allocate a unique sequence for each assignment; the CLI
 // does so in a locked, durable external journal, including failed encryptions.
 // The target is returned separately, only on success; keep it secret.
 // K*, raw RandomX output and M are transient and never serialized.
 Envelope seal(Envelope envelope, const SecretKey& key, const Bytes& plain,
               Target& secret_target, const IvAssignment& assignment,
-              uint32_t sequence, const Access& access, bool portable = false);
-Envelope seal(Envelope,const SecretKey&,const Bytes&,Target&,const IvAssignment&,
-              uint32_t,const Access&,bool,const std::function<void()>&);
+              uint32_t sequence, const Access& access, const SealNonces& nonces,
+              bool portable = false, const std::function<void()>& check = {});
 // Requires both external credentials; always recomputes Argon2id and RandomX.
 // Target comparison and authentication precede all plaintext recovery.
 // On false, `plain` is untouched. Target is a derived credential, not an

@@ -396,10 +396,7 @@ static Hash authentication(const Envelope& e,const rxsecure::Split& mac_key,cons
     return out;
 }
 
-Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_target,const IvAssignment& assignment,uint32_t sequence,const Access& access,bool portable){
-    return seal(std::move(e),key,plain,secret_target,assignment,sequence,access,portable,{});
-}
-Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_target,const IvAssignment& assignment,uint32_t sequence,const Access& access,bool portable,const timeguard::Check& check){
+Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_target,const IvAssignment& assignment,uint32_t sequence,const Access& access,const SealNonces& nonces,bool portable,const timeguard::Check& check){
     if(access.policy().lanes!=rxargon::topology_lanes())throw std::runtime_error("Politica nao corresponde aos nucleos fisicos disponiveis; assine novo perfil");
     if(e.padded)(void)padding::original_size(plain.data(),plain.size(),MAX_PLAIN);
     else if(plain.size()>MAX_PLAIN)throw std::runtime_error("Limite por arquivo: 64 MiB");
@@ -411,8 +408,8 @@ Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_
     validate_envelope(e);
     e.salt=hybrid_salt(e.salt,e.day,e.group,e.user,e.sequence,false,check,&access.pepper());
     e.salt_box=wrap_salt(e.salt,access.pepper());
-    rx_secure_random(e.root_nonce.data(),e.root_nonce.size());
-    rx_secure_random(e.kdk_nonce.data(),e.kdk_nonce.size());
+    e.root_nonce=nonces.root;
+    e.kdk_nonce=nonces.kdk;
     prepare_gate(e,access);
     const Bytes aad=e.base();
     rxargon::BoundContext bound(access.pepper(),aad.data(),aad.size(),e.policy.lanes,e.policy.cache_lanes,graph_format(e.version),e.gpu_stream29);

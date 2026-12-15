@@ -30,11 +30,15 @@ domínios. Não é HKDF, HMAC, BLAKE2X nem uma KDF padronizada.
 
 ## Fluxo
 
-1. Para cada arquivo, `seal` coleta dois valores novos de 32 bytes do
-   CSPRNG local: r_root e r_kdk. Ambos são públicos. Não acrescentam
-   entropia secreta, não exigem serviço remoto nem são regenerados no
-   `unlock`. O contêiner os conserva sob autenticação. A coleta não altera
-   o salt, o desafio usado pelo ChaCha20 nem seus mecanismos existentes.
+1. Para cada arquivo, o `seal` do CLI pede 64 bytes novos por HTTPS a
+   `csprng.xyz/v1/api?length=64&format=base64` e exige exatamente 64 bytes
+   após decodificar Base64: r_root são os primeiros 32, r_kdk os últimos 32.
+   Se o pedido ou a validação falhar, o CLI aborta antes da reserva do IV
+   e não grava ciphertext nem target. Não há fallback local para esses
+   nonces. São públicos, não acrescentam entropia secreta e o `unlock`
+   lê os valores autenticados no contêiner, sem consultar essa API.
+   A biblioteca recebe os dois valores do chamador. A mudança não altera
+   o salt, o desafio ChaCha20, a limpeza da RAM ou o formato do contêiner.
 2. Seja L = `initial_state(K,s)` legado de 1280 bytes com a política, o pepper
    e o cabeçalho v18 vinculados. A raiz é
    `R = Wide(1,K,r_root,L)`. O cálculo de L permanece, incluindo BLAKE2b/H',

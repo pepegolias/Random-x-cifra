@@ -31,7 +31,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rxc17-entropy-") as tmp:
         root = Path(tmp)
 
-        def run(n, payload=None, curl=0, http=200, interrupt=False):
+        def run(n, payload=None, curl=0, http=200, interrupt=False, command=None):
             response, log = root / "response", root / "requests"
             if log.exists():
                 log.unlink()
@@ -39,7 +39,7 @@ def main():
             env = dict(os.environ, RXC_TEST_RESPONSE=str(response), RXC_TEST_LOG=str(log),
                        RXC_TEST_LENGTH=str(n), RXC_TEST_CURL=str(curl), RXC_TEST_HTTP=str(http),
                        RXC_TEST_INTERRUPT=str(int(interrupt)))
-            p = subprocess.run([fixture, str(n)], env=env, capture_output=True, timeout=15)
+            p = subprocess.run([fixture, command or str(n)], env=env, capture_output=True, timeout=15)
             if not log.exists():
                 raise RuntimeError(f"fixture did not execute HTTPS: return code {p.returncode}, {p.stderr.decode(errors='replace')}")
             if log.read_text() != f"https://csprng.xyz/v1/api?length={n}&format=base64\n":
@@ -50,6 +50,22 @@ def main():
             p = run(n)
             if p.returncode != 0 or p.stdout != data(n):
                 raise RuntimeError(f"failed binary decode for {n} bytes: {p.returncode}")
+        # Production nonce helper: requests once; splits the decoded bytes
+        # into root then KDK, and never emits a partial pair or local substitute.
+        def nonces(**kwargs):
+            return run(64, command="wide-nonces", **kwargs)
+
+        p = nonces()
+        if p.returncode != 0 or p.stdout[:32] != data(64)[:32] or p.stdout[32:] != data(64)[32:]:
+            raise RuntimeError("incorrect RXCIFR18 nonce split")
+        for p in (nonces(payload=body(63)), nonces(payload=body(65)),
+                  nonces(payload=b"{}"), nonces(curl=28), nonces(http=500)):
+            if p.returncode != 1 or p.stdout or p.stderr:
+                raise RuntimeError("invalid nonce request did not fail closed")
+        p = nonces(interrupt=True)
+        if p.returncode != 130 or p.stdout or p.stderr:
+            raise RuntimeError("cancelled nonce request did not fail closed")
+
         encoded = base64.b64encode(data(1280))
         invalid = (body(32), body(1281), body(1280) + b"{}", body(1280)[:-1], b" " * 8193,
                    b'{"Status":"200","Data":"' + encoded + b'"}',
