@@ -52,6 +52,20 @@ typedef struct rx_mask_rng rx_mask_rng;
 #include "blake2/blake2-impl.h"
 #include "blake2/blake2.h"
 
+/* Position each vector within the uint64_t array before the unaligned access. */
+enum { AVX2_WORDS_PER_VECTOR = sizeof(__m256i) / sizeof(uint64_t) };
+typedef char argon2_block_must_fit_avx2_vectors[
+    sizeof(__m256i) == AVX2_WORDS_PER_VECTOR * sizeof(uint64_t) &&
+    ARGON2_HWORDS_IN_BLOCK * AVX2_WORDS_PER_VECTOR == ARGON2_QWORDS_IN_BLOCK ? 1 : -1];
+
+static inline __m256i load_block_vector(const block* b, unsigned int index) {
+    return _mm256_loadu_si256((const __m256i*)(b->v + index * AVX2_WORDS_PER_VECTOR));
+}
+
+static inline void store_block_vector(block* b, unsigned int index, __m256i value) {
+    _mm256_storeu_si256((__m256i*)(b->v + index * AVX2_WORDS_PER_VECTOR), value);
+}
+
 int rx_argon2id_masked_enabled(void) {
 #ifdef RX_MASKED_ARGON2
     return 1;
@@ -109,15 +123,15 @@ static void fill_state(__m256i* state, const block* ref_block,
 	if (with_xor) {
 		for (i = 0; i < ARGON2_HWORDS_IN_BLOCK; i++) {
 			state[i] = _mm256_xor_si256(
-				state[i], _mm256_loadu_si256((const __m256i*)ref_block->v + i));
+				state[i], load_block_vector(ref_block, i));
 			block_XY[i] = _mm256_xor_si256(
-				state[i], _mm256_loadu_si256((const __m256i*)next_block->v + i));
+				state[i], load_block_vector(next_block, i));
 		}
 	}
 	else {
 		for (i = 0; i < ARGON2_HWORDS_IN_BLOCK; i++) {
 			block_XY[i] = state[i] = _mm256_xor_si256(
-				state[i], _mm256_loadu_si256((const __m256i*)ref_block->v + i));
+				state[i], load_block_vector(ref_block, i));
 		}
 	}
 
@@ -139,7 +153,7 @@ static void fill_state(__m256i* state, const block* ref_block,
 
 	for (i = 0; i < ARGON2_HWORDS_IN_BLOCK; i++) {
 		state[i] = _mm256_xor_si256(state[i], block_XY[i]);
-		_mm256_storeu_si256((__m256i*)next_block->v + i, state[i]);
+		store_block_vector(next_block, i, state[i]);
 	}
     rx_secure_wipe(block_XY, sizeof(block_XY));
 #endif
@@ -148,7 +162,7 @@ static void fill_state(__m256i* state, const block* ref_block,
 static void fill_block(const block* prev,const block* ref,block* next,int with_xor,uint32_t* jitter,rx_mask_rng* rng,int wide){
     __m256i state[ARGON2_HWORDS_IN_BLOCK];
     for(unsigned i=0;i<ARGON2_HWORDS_IN_BLOCK;++i)
-        state[i]=_mm256_loadu_si256((const __m256i*)prev->v+i);
+        state[i]=load_block_vector(prev, i);
     fill_state(state,ref,next,with_xor,jitter,rng);
     rx_secure_wipe(state, sizeof(state));
     rx_argon_vector_clear(wide);
