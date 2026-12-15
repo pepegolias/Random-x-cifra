@@ -109,6 +109,36 @@ Split hkdf_expand(const Split& prk,const uint8_t* info,size_t size,size_t length
     }
     return output;
 }
+Split derive_wide_v18(WideRole role,const Split& secret,const WideNonce& nonce,
+                      const uint8_t* context,size_t size){
+    const auto purpose=static_cast<uint8_t>(role);
+    if(purpose<1||purpose>5||secret.size()!=1280||(!context&&size))
+        throw std::invalid_argument("Derivacao larga v18: entrada invalida");
+    const size_t length=(role==WideRole::mac||role==WideRole::aead)?32:1280;
+    Split output(length);
+    std::array<uint8_t,128> prefix{{'R','X','C','/','W','I','D','E',18,purpose}};
+    std::copy(nonce.begin(),nonce.end(),prefix.begin()+16);
+    for(unsigned i=0;i<8;++i)prefix[48+i]=uint8_t(uint64_t(size)>>(8*i));
+    for(size_t at=0;at<length;at+=64){
+        prefix[10]=uint8_t(at/64);
+        SplitBlake hash;
+        hash.update(prefix.data(),prefix.size());
+        hash.update(secret,0,secret.size());
+        hash.update(context,size);
+        auto block=hash.finish();
+        output.set(at,block.data(),std::min(length-at,size_t(64)));
+    }
+    return output;
+}
+DerivedKeys partition_keys_v18(Split&& input,const WideNonce& nonce,
+                               const uint8_t* context,size_t size){
+    Split kdk(std::move(input));DerivedKeys keys;
+    keys.dek=derive_wide_v18(WideRole::dek,kdk,nonce,context,size);
+    keys.mac=derive_wide_v18(WideRole::mac,kdk,nonce,context,size);
+    keys.aead=derive_wide_v18(WideRole::aead,kdk,nonce,context,size);
+    kdk.clear();
+    return keys;
+}
 DerivedKeys partition_keys(Split&& input,const uint8_t* context,size_t size){
     // Move ownership into this scope: even a failure destroys both shares.
     Split kdk(std::move(input));DerivedKeys keys;

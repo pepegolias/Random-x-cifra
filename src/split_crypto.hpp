@@ -23,6 +23,12 @@ Bytes hmac_blake2b(const Split& key,const uint8_t* input,size_t size);
 // HMAC uses unkeyed BLAKE2b-512, NOT BLAKE2b's native keyed mode.
 // RFC 5869 section 2.3; no Extract: caller supplies an Argon2id PRK/KDK.
 Split hkdf_expand(const Split& prk,const uint8_t* info,size_t info_size,size_t length);
+// Experimental RXCIFR18 derivation. Role and index enter the first full
+// BLAKE2b block, before the complete 1280-byte secret is streamed in shares.
+enum class WideRole : uint8_t { root=1, kdk=2, dek=3, mac=4, aead=5 };
+using WideNonce = std::array<uint8_t,32>;
+Split derive_wide_v18(WideRole role,const Split& secret,const WideNonce& nonce,
+                      const uint8_t* context,size_t size);
 struct DerivedKeys {
     Split dek{1280};
     Split mac{32};
@@ -30,4 +36,6 @@ struct DerivedKeys {
 };
 // Consumes KDK and destroys it before returning, including exception paths.
 DerivedKeys partition_keys(Split&& kdk,const uint8_t* context,size_t size);
+DerivedKeys partition_keys_v18(Split&& kdk,const WideNonce& nonce,
+                               const uint8_t* context,size_t size);
 }

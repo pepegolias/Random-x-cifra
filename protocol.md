@@ -1,9 +1,9 @@
 # Protocolo atual
 
-Especificação normativa: [equações v0.17](equacoes-cifra-v0.17.md), RXCIFR15 (schema 15/suite 5). A v0.16 é histórica. Veja [VALIDACAO.md](VALIDACAO.md) e a [conferência código/equações](AUDITORIA-CODIGO-E-EQUACOES.md).
+Para novos arquivos sem R3: [RXCIFR18, equações v0.18](equacoes-cifra-v0.18.md) sobre a [base reconciliada](EQUACOES-RECONCILIACAO.md). RXCIFR15/16/17 conservam seus caminhos históricos de leitura. Leia VALIDACAO.md.
 
 
-Novos salts usam contador TPM2 e amostras COARSE/RAW, conforme a adenda #04/#39.R3 nas equações v0.17. A leitura do salt encapsulado não consulta nem incrementa TPM. O layout RXCIFR15 não muda.
+Adenda 15.1.0: geracao de novos salts requer contador TPM2 conforme TPM-COUNTER.md e equacoes-cifra-v0.17.md. A leitura do salt encapsulado nao incrementa TPM. Layout RXCIFR15 preservado.
 
 ## Reserva de IV com observação DMA — 06/12/2026
 

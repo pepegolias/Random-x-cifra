@@ -50,6 +50,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "argon2.h"
 #include "argon2_core.h"
 #include "argon2id_hash.hpp"
+#include "argon2_alu_check.hpp"
 #include "cpu_hardening.hpp"
 #include "platform_dma.hpp"
 #include "dma_watch.hpp"
@@ -67,16 +68,10 @@ extern "C" void rx_argon2id_fill_segment(const argon2_instance_t*,argon2_positio
 
 namespace randomx {
 
-	template<class Allocator>
 	void deallocCache(randomx_cache* cache) {
-		if (cache->memory != nullptr)
-			Allocator::freeMemory(cache->memory, CacheSize);
-		if (cache->jit != nullptr)
-			delete cache->jit;
+		rx_secure_free(cache->memory);
+		delete cache->jit;
 	}
-
-	template void deallocCache<DefaultAllocator>(randomx_cache* cache);
-	template void deallocCache<LargePageAllocator>(randomx_cache* cache);
 
 	void invalidateCache(randomx_cache* cache) noexcept {
 		static_assert(std::is_trivially_copyable<SuperscalarProgramList>::value,
@@ -110,6 +105,7 @@ namespace randomx {
 			else rxargon::Operation::check_current_dma();
 		};
 		check_dma();
+		rxargon::alu32::require();
 		uint32_t memory_blocks, segment_length;
 		argon2_instance_t instance{};
 		argon2_context context;

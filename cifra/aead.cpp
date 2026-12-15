@@ -1,6 +1,8 @@
 #include "aead.hpp"
 #include "crypto_runtime.hpp"
 #include <openssl/evp.h>
+#include <openssl/core_names.h>
+#include <openssl/params.h>
 #include <climits>
 #include <memory>
 #include <stdexcept>
@@ -53,6 +55,48 @@ size_t update_payload(EVP_CIPHER_CTX* ctx,const Bytes& input,Bytes& output,
     }
     return used;
 }
+}
+Bytes pq_stream(const rxsecure::Split& key,const Hash& challenge,const Bytes& input){
+    bounds(Bytes{},input);if(key.size()!=32)throw std::invalid_argument("Chave ChaCha20 invalida");
+    crypto::require();rxplatform::DmaWatch watch;watch.check();
+    Context ctx(EVP_CIPHER_CTX_new(),EVP_CIPHER_CTX_free);
+    if(!ctx)throw std::runtime_error("ChaCha20 indisponivel");
+    rxsecure::Array<uint8_t,32> raw{},zero{};
+    key.xor_into(raw.data(),zero.data(),0,raw.size());
+    // OpenSSL takes a 16-byte IV: initial counter 0, random nonce.
+    std::array<uint8_t,16> iv{};std::copy_n(challenge.begin(),12,iv.begin()+4);
+    require_ok(EVP_EncryptInit_ex(ctx.get(),EVP_chacha20(),nullptr,raw.data(),iv.data()));
+    wipe(raw.data(),raw.size());
+    Bytes output(input.size()+16);
+    size_t used=update_payload(ctx.get(),input,output,watch);int end=0;
+    require_ok(EVP_EncryptFinal_ex(ctx.get(),output.data()+used,&end));
+    if(end||used!=input.size())throw std::runtime_error("Comprimento ChaCha20 invalido");
+    output.resize(used);watch.check();return output;
+}
+Hash pq_tag(const rxsecure::Split& key,const Bytes& aad,const Bytes& secret_context,const Bytes& ciphertext){
+    bounds(aad,ciphertext);
+    if(key.size()!=32||secret_context.size()>MAX_PLAIN)throw std::invalid_argument("Contexto de MAC invalido");
+    crypto::require();rxplatform::DmaWatch watch;watch.check();
+    std::unique_ptr<EVP_MAC,decltype(&EVP_MAC_free)> mac(EVP_MAC_fetch(nullptr,"HMAC","provider=default"),EVP_MAC_free);
+    if(!mac)throw std::runtime_error("HMAC indisponivel");
+    std::unique_ptr<EVP_MAC_CTX,decltype(&EVP_MAC_CTX_free)> ctx(EVP_MAC_CTX_new(mac.get()),EVP_MAC_CTX_free);
+    if(!ctx)throw std::runtime_error("HMAC indisponivel");
+    char digest[]="SHA512-256";
+    OSSL_PARAM params[]={OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,digest,0),OSSL_PARAM_construct_end()};
+    rxsecure::Array<uint8_t,32> raw{},zero{};
+    key.xor_into(raw.data(),zero.data(),0,raw.size());
+    require_ok(EVP_MAC_init(ctx.get(),raw.data(),raw.size(),params));wipe(raw.data(),raw.size());
+    const uint8_t domain[]="RXC/ETM/HMAC-SHA512-256/v1";
+    require_ok(EVP_MAC_update(ctx.get(),domain,sizeof(domain)));
+    for(const Bytes* field:{&aad,&secret_context,&ciphertext}){
+        uint8_t length[8];store64(length,field->size());require_ok(EVP_MAC_update(ctx.get(),length,sizeof(length)));
+        for(size_t i=0;i<field->size();i+=chunk_bytes){
+            watch.check();require_ok(EVP_MAC_update(ctx.get(),field->data()+i,std::min(chunk_bytes,field->size()-i)));
+        }
+    }
+    Hash tag{};size_t n=0;require_ok(EVP_MAC_final(ctx.get(),tag.data(),&n,tag.size()));
+    if(n!=tag.size())throw std::runtime_error("Comprimento HMAC invalido");
+    watch.check();return tag;
 }
 Bytes aead_seal(const rxsecure::Split& key,const Hash& nonce,const Bytes& aad,const Bytes& input,AeadTag& tag){
     bounds(aad,input);rxplatform::DmaWatch monitor;monitor.check();

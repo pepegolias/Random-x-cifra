@@ -1,33 +1,49 @@
 # Local Linux x86-64 build. CLI requires system libcurl (OpenSSL) and libcrypto.
+.DEFAULT_GOAL := all
 CXX ?= g++
 CC ?= gcc
 AR ?= ar
 BUILD ?= build-cifra
 OPT ?= -O2
 STATIC ?= 0
-CURL_LIBS ?= -lcrypto -ldl
+MASKED_ARGON2 ?= 1
+ifneq ($(MASKED_ARGON2),0)
+ifneq ($(MASKED_ARGON2),1)
+$(error MASKED_ARGON2 must be 0 or 1)
+endif
+endif
+$(BUILD)/.argon2-mask-$(MASKED_ARGON2):
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/.argon2-mask-0 $(BUILD)/.argon2-mask-1
+	@touch $@
+$(BUILD)/src/argon2id_fill.o: src/argon2id_fill.c $(BUILD)/.argon2-mask-$(MASKED_ARGON2)
+ifeq ($(MASKED_ARGON2),1)
+$(BUILD)/src/argon2id_fill.o: CFLAGS += -DRX_MASKED_ARGON2
+endif
+CURL_LIBS ?= -lssl -lcrypto -ldl
 CPPFLAGS += -Isrc -Icifra -DHAVE_POSIX_MEMALIGN
-CXXFLAGS += $(OPT) -std=c++11 -maes -pthread -fPIC -fstack-protector-strong -fcf-protection=full -fstack-usage
-CFLAGS += $(OPT) -std=c99 -maes -fPIC -D_GNU_SOURCE -fstack-protector-strong -fcf-protection=full -fstack-usage
+POSITION_FLAGS ?= -fPIC
+CXXFLAGS += $(OPT) -std=c++11 -maes -pthread $(POSITION_FLAGS) -fstack-protector-strong -fcf-protection=full -fstack-usage
+CFLAGS += $(OPT) -std=c99 -maes $(POSITION_FLAGS) -D_GNU_SOURCE -fstack-protector-strong -fcf-protection=full -fstack-usage
 LDFLAGS += -pthread -Wl,-z,noexecstack
 ifeq ($(STATIC),1)
 LDFLAGS += -static
+CET_STARTUP_LD = $(CET_STATIC_STARTUP_LD)
 endif
-RX_CPP = cpu_hardening platform_dma dma_watch aes_hash bytecode_machine cpu dataset dataset_jit_guard soft_aes vm_interpreted allocator assembly_generator_x86 instruction randomx superscalar vm_compiled vm_interpreted_light argon2_generator argon2id_hash memory_pool wide_state split_crypto instructions_portable virtual_machine vm_compiled_light jit_compiler_x86
+# Return trampolines rewrite an ordinary return slot and are not SHSTK-safe.
+$(BUILD)/src/argon2id_fill.o $(BUILD)/src/argon2_core.o: CFLAGS += -fno-jump-tables
+$(BUILD)/src/argon2id_hash.o $(BUILD)/src/cpu_hardening.o: CXXFLAGS += -fno-jump-tables
+RX_CPP = argon2_worker_arena argon2_dram argon2_ksm argon2_traffic_pages cpu_hardening platform_dma dma_watch aes_hash bytecode_machine cpu dataset dataset_jit_guard soft_aes vm_interpreted allocator assembly_generator_x86 instruction randomx superscalar vm_compiled vm_interpreted_light argon2_generator argon2id_hash memory_pool wide_state split_crypto instructions_portable virtual_machine vm_compiled_light jit_compiler_x86
 RX_C = secure_memory direct_syscalls direct_syscall_raw argon2id_fill argon2_ref argon2_ssse3 argon2_avx2 virtual_memory argon2_core reciprocal blake2/blake2b
-RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/src/jit_compiler_x86_static.o $(BUILD)/src/split_consume.o
-CIFRA_OBJ = $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o $(BUILD)/cifra/wav_envelope.o
+RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/src/jit_compiler_x86_static.o $(BUILD)/src/split_consume.o $(BUILD)/src/argon2_vector_clear.o
+CIFRA_OBJ = $(BUILD)/cifra/roughtime.o $(BUILD)/cifra/time_guard.o $(BUILD)/cifra/padded_archive.o $(BUILD)/cifra/swap_guard.o $(BUILD)/cifra/salt_health.o $(BUILD)/cifra/pq_transport.o $(BUILD)/cifra/cpu_entropy.o $(BUILD)/cifra/cost_verifier.o $(BUILD)/cifra/opaque_volume.o $(BUILD)/cifra/session_ratchet.o $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/instance_entropy.o $(BUILD)/cifra/signed_seed.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/wav_envelope.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
 .PHONY: all clean test security-test pepper-input-test offline-test hardening-test partition-test entropy-test network-test
 all: $(BUILD)/randomx-cifra $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-SECURITY_V11_WRAP_FLAGS = -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -Wl,--wrap=_ZN7rxargon13physical_cpusEj
-$(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto $(SECURITY_V11_WRAP_FLAGS) -o $@
+$(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/salt_transcript_fixture.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_salt_validate_sources -Wl,--wrap=rx_salt_condition_and_check -Wl,--wrap=rx_salt_generation_id -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
 security-test: $(BUILD)/security-v11-tests
 	$(BUILD)/security-v11-tests all
 	$(BUILD)/security-v11-tests pool
-.PHONY: wav-test
-wav-test: $(BUILD)/security-v11-tests
-	$(BUILD)/security-v11-tests wav
 $(BUILD)/pepper-input-tests: $(BUILD)/tests/cifra/pepper_input.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
 pepper-input-test: $(BUILD)/pepper-input-tests
@@ -50,13 +66,45 @@ $(BUILD)/librandomx.a: $(RX_OBJ)
 $(BUILD)/librandomx-cifra.a: $(CIFRA_OBJ)
 	rm -f $@
 	$(AR) rcs $@ $^
-CLI_OBJ = $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
-$(BUILD)/randomx-cifra: $(CLI_OBJ) $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -o $@
-# A distinct test executable supplies curl and platform fixtures. Production has no
-# endpoint override, canned-response switch, or option to bypass protections.
-$(BUILD)/cifra-entropy-fixture: $(CLI_OBJ) $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+CLI_OBJ = $(BUILD)/cifra/cet_runtime.o $(BUILD)/cifra/snp_attestation.o $(BUILD)/cifra/platform_qualification.o $(BUILD)/cifra/memory_encryption.o $(BUILD)/cifra/power_guard.o $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
+INTEGRITY_OBJ = $(BUILD)/cifra/execution_integrity.o $(BUILD)/cifra/execution_integrity_stamp.o
+INTEGRITY_LD = -Wl,--defsym,__rxc_text_start=ADDR\(.text\),--defsym,__rxc_text_end=ADDR\(.text\)+SIZEOF\(.text\),-z,now,-z,relro,-z,shstk
+# The ELF note requests SHSTK; a CET-capable glibc startup must activate
+# it before main. A non-CET static libc would silently ignore the note.
+CET_STATIC_STARTUP_LD = -Wl,--require-defined=_dl_cet_setup_features
+SEAL_ELF = tools/seal_cifra_elf.py
+.DELETE_ON_ERROR:
+$(BUILD)/randomx-cifra: $(CLI_OBJ) $(INTEGRITY_OBJ) $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a $(SEAL_ELF)
+	$(CXX) $(filter %.o %.a,$^) $(LDFLAGS) $(INTEGRITY_LD) $(CET_STARTUP_LD) $(CURL_LIBS) -o $@
+	python3 $(SEAL_ELF) --require-shstk $@
+# Set to the static dependency closure of a minimal OpenSSL-backed curl.
+STATIC_CRYPTO_LIBS ?= $(shell pkg-config --static --libs openssl)
+STATIC_CURL_LIBS ?= $(shell pkg-config --static --libs libcurl)
+HERMETIC_BUILD ?= build-cifra-hermetic
+HERMETIC_SIGN_KEY ?=
+ifneq ($(strip $(HERMETIC_SIGN_KEY)),)
+HERMETIC_SIGNATURE_FLAG = -DRXC_REQUIRE_BUILD_SIGNATURE
+HERMETIC_SIGN_ARG = --sign-key "$(HERMETIC_SIGN_KEY)"
+endif
+# File name varies by signing mode to prevent reusing an unsigned object.
+HERMETIC_VERIFY = $(BUILD)/cifra/execution_integrity$(if $(HERMETIC_SIGNATURE_FLAG),_signed,_unsigned).o
+$(HERMETIC_VERIFY): cifra/execution_integrity.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(HERMETIC_SIGNATURE_FLAG) -MMD -MP -c $< -o $@
+-include $(HERMETIC_VERIFY:.o=.d) $(INTEGRITY_OBJ:.o=.d)
+.PHONY: FORCE_HERMETIC
+FORCE_HERMETIC:
+.PHONY: hermetic hermetic-bin
+hermetic:
+	$(MAKE) -f Makefile.cifra BUILD=$(HERMETIC_BUILD) STATIC=0 POSITION_FLAGS="-fPIE -fvisibility=hidden -DRXC_HERMETIC_BUILD" hermetic-bin
+hermetic-bin: $(BUILD)/randomx-cifra-hermetic
+$(BUILD)/randomx-cifra-hermetic: $(CLI_OBJ) $(HERMETIC_VERIFY) $(BUILD)/cifra/execution_integrity_stamp.o $(BUILD)/cifra/curl_static.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a $(SEAL_ELF) FORCE_HERMETIC
+	$(CXX) $(filter %.o %.a,$^) $(LDFLAGS) $(INTEGRITY_LD) $(CET_STATIC_STARTUP_LD) -static-pie -Wl,--strip-all $(STATIC_CURL_LIBS) -o $@
+	python3 $(SEAL_ELF) --hermetic --require-shstk $(HERMETIC_SIGN_ARG) $@
+# URL/TLS hooks exist only in this explicit component-test executable.
+$(BUILD)/cifra-entropy-fixture: $(BUILD)/tests/cifra/entropy_probe.o $(BUILD)/tests/cifra/https_fixture.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lssl -lcrypto -Wl,--wrap=CRYPTO_set_mem_functions -Wl,--wrap=OPENSSL_cleanup -Wl,--wrap=_ZN5cifra9roughtime5fetchERKSt8functionIFvvEE -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+-include $(BUILD)/tests/cifra/entropy_probe.d
 $(BUILD)/https-loader-probe: $(BUILD)/tests/cifra/https_loader_probe.o $(BUILD)/cifra/curl_loader.o
 	$(CXX) $^ $(filter-out -static,$(LDFLAGS)) -lcrypto -ldl -o $@
 entropy-test: $(BUILD)/randomx-cifra $(BUILD)/cifra-entropy-fixture $(BUILD)/https-loader-probe
@@ -65,8 +113,15 @@ $(BUILD)/randomx-tests: $(BUILD)/tests/cifra/randomx_argon.o $(BUILD)/librandomx
 	$(CXX) $^ $(LDFLAGS) -o $@
 $(BUILD)/cifra-test-driver: $(BUILD)/tests/cifra/driver.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -o $@
-$(BUILD)/cifra-dependency-tests: $(BUILD)/tests/cifra/dependency.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -o $@
+$(BUILD)/cifra-dependency-tests: $(BUILD)/tests/cifra/dependency.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=_ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: dependency-test selector-test release-smoke-test qualified-test
+dependency-test: $(BUILD)/cifra-dependency-tests
+	$(BUILD)/cifra-dependency-tests
+selector-test: $(BUILD)/security-v11-tests
+	@set -e; log=$$(mktemp); trap 'rm -f "$$log"' EXIT; 	  if $(BUILD)/security-v11-tests grupo-inexistente >"$$log" 2>&1; then cat "$$log"; exit 1; fi; 	  grep -F 'Grupo desconhecido ou sem verificacoes' "$$log"
+release-smoke-test: $(BUILD)/randomx-cifra
+	python3 tests/cifra/release_smoke.py --build $(BUILD)
 $(BUILD)/offline-runner: tests/cifra/offline_runner.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 $< $(LDFLAGS) -o $@
@@ -74,20 +129,20 @@ SECURITY_WRAPS = rx_direct_getrandom explicit_bzero __explicit_bzero_chk rx_dire
 $(BUILD)/cifra-hardening-tests: $(BUILD)/tests/cifra/hardening.o $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(foreach symbol,$(SECURITY_WRAPS),-Wl,--wrap=$(symbol)) -o $@
 	chmod 0755 $@
-hardening-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/cifra-test-driver
+hardening-test: all $(BUILD)/cifra-hardening-tests
 	python3 tests/cifra/hardening.py --tester $(BUILD)/cifra-hardening-tests --binary $(BUILD)/randomx-cifra --driver $(BUILD)/cifra-test-driver --report $(BUILD)/hardening.json
-partition-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/offline-runner $(BUILD)/cifra-test-driver
+partition-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/offline-runner
 	$(BUILD)/offline-runner python3 tests/cifra/partition.py --build $(BUILD)
-offline-test: $(BUILD)/offline-runner $(BUILD)/randomx-cifra
-	$(BUILD)/offline-runner python3 tests/cifra/pipeline.py --binary $(BUILD)/randomx-cifra
+# Component coverage without network; the production writer always fetches padding.
+offline-test: wide-kdf-test pq-v16-test channel-formats-test channel-padding-test dependency-test selector-test
+qualified-test: $(BUILD)/randomx-cifra
+	@test -n "$(RXC_TEST_RAMFS)" || { echo 'Informe RXC_TEST_RAMFS (ramfs privado em host qualificado)' >&2; exit 2; }
+	python3 tests/cifra/pipeline.py --binary $(BUILD)/randomx-cifra --ramfs "$(RXC_TEST_RAMFS)"
 test: security-test pepper-input-test
-.PHONY: release-smoke-test
-release-smoke-test: $(BUILD)/randomx-cifra
-	python3 tests/cifra/release_smoke.py --build $(BUILD)
 network-test: $(BUILD)/randomx-cifra
 	python3 tests/cifra/default_salt.py --binary $(BUILD)/randomx-cifra --report $(BUILD)/default-salt.json
-$(BUILD)/salt-clock-tests: $(BUILD)/tests/cifra/salt_clock.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+$(BUILD)/salt-clock-tests: $(BUILD)/tests/cifra/salt_clock.o $(BUILD)/tests/cifra/salt_transcript_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_salt_validate_sources -Wl,--wrap=rx_salt_condition_and_check -Wl,--wrap=rx_salt_generation_id -Wl,--wrap=rx_salt_signed_seed -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
 .PHONY: salt-clock-test
 salt-clock-test: $(BUILD)/salt-clock-tests
 	$(BUILD)/salt-clock-tests
@@ -106,8 +161,8 @@ cpu-hardening-test: $(BUILD)/cpu-hardening-tests $(BUILD)/parallel-fill-tests
 	$(BUILD)/cpu-hardening-tests
 	$(BUILD)/parallel-fill-tests
 
-$(BUILD)/hardware-counter-tests: $(BUILD)/tests/cifra/hardware_counter.o $(BUILD)/cifra/hardware_counter.o
-	$(CXX) $^ $(LDFLAGS) -lcrypto -o $@
+$(BUILD)/hardware-counter-tests: $(BUILD)/tests/cifra/hardware_counter.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
 .PHONY: hardware-counter-test
 hardware-counter-test: $(BUILD)/hardware-counter-tests
 	$(BUILD)/hardware-counter-tests
@@ -166,7 +221,7 @@ dma-watch-flock-test: $(BUILD)/dma-watch-flock-tests
 dma-watch-test: dma-watch-flock-test
 
 # Focused synthetic DMA slice lifecycle test; production has no bypass.
-DMA_SLICE_WRAPS = _ZN7rxargon9Operation9check_dmaEv rx_argon2id_fill_segment rx_argon2id_after_slice rx_secure_wipe pthread_create pthread_join rx_direct_mlock rx_direct_mlockall socket setsockopt bind recvmsg close _ZN10rxplatform8DmaWatch5checkEv _ZN7rxargon9Operation7currentEv _ZN7rxargon9Operation17check_current_dmaEv _ZN7rxargon13physical_cpusEj _ZN7rxargon18pin_current_threadEi
+DMA_SLICE_WRAPS = _ZN7rxargon34require_indirect_branch_mitigationEv _ZN7rxargon9Operation9check_dmaEv rx_argon2id_fill_segment rx_argon2id_after_slice rx_secure_wipe pthread_create pthread_join rx_direct_mlock rx_direct_mlockall socket setsockopt bind recvmsg close _ZN10rxplatform8DmaWatch5checkEv _ZN7rxargon9Operation7currentEv _ZN7rxargon9Operation17check_current_dmaEv _ZN7rxargon13physical_cpusEj _ZN7rxargon18pin_current_threadEi
 $(BUILD)/dma-slice-guard-tests: $(BUILD)/tests/cifra/dma_slice_guard.o $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(foreach w,$(DMA_SLICE_WRAPS),-Wl,--wrap=$(w)) -o $@
 .PHONY: dma-slice-guard-test
@@ -228,7 +283,7 @@ dma-interpreter-guard-test: $(BUILD)/dma-interpreter-guard-tests
 	$(BUILD)/dma-interpreter-guard-tests
 
 # Native secretmem + fault injection; no test substitutions in production.
-SECRET_MEMORY_WRAPS = rx_direct_memfd_secret rx_direct_ftruncate rx_direct_close rx_direct_mmap rx_direct_madvise rx_direct_munmap rx_direct_getrandom rx_direct_process_vm_readv rx_direct_mlockall explicit_bzero fopen
+SECRET_MEMORY_WRAPS = open fstat ioctl rx_direct_memfd_secret rx_direct_ftruncate rx_direct_close rx_direct_mmap rx_direct_madvise rx_direct_munmap rx_direct_getrandom rx_direct_process_vm_readv rx_direct_mlockall explicit_bzero fopen
 $(BUILD)/secret-memory-tests: $(BUILD)/tests/cifra/secret_memory.o $(BUILD)/src/secure_memory.o $(BUILD)/src/direct_syscalls.o $(BUILD)/src/direct_syscall_raw.o
 	$(CC) $^ $(LDFLAGS) $(foreach w,$(SECRET_MEMORY_WRAPS),-Wl,--wrap=$(w)) -o $@
 -include $(BUILD)/tests/cifra/secret_memory.d
@@ -271,7 +326,7 @@ dma-vm-api-guard-test: $(BUILD)/dma-vm-api-guard-tests
 # Actual journals/locks; memory, observer and keyctl substitutions are fixture-only.
 $(BUILD)/iv-journal-dma-tests: tests/cifra/iv_journal_dma.cpp cifra/iv_journal.hpp cifra/cifra.cpp src/split_consume.S
 	@mkdir -p $(BUILD)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/cifra/iv_journal_dma.cpp cifra/cifra.cpp src/split_consume.S $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=flock -Wl,--wrap=nanosleep -Wl,--wrap=pread -Wl,--wrap=pwrite -Wl,--wrap=fsync -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/cifra/iv_journal_dma.cpp cifra/cifra.cpp src/split_consume.S $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=flock -Wl,--wrap=nanosleep -Wl,--wrap=pread -Wl,--wrap=pwrite -Wl,--wrap=fsync -lcrypto -o $@
 $(BUILD)/security-lock-dma-tests: tests/cifra/security_lock_dma.cpp cifra/security.cpp cifra/security.hpp src/dma_watch.hpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/cifra/security_lock_dma.cpp $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=open -Wl,--wrap=flock -Wl,--wrap=nanosleep -Wl,--wrap=syscall -o $@
@@ -291,7 +346,277 @@ dma-cipher-guard-test: $(BUILD)/dma-cipher-guard-tests
 -include $(BUILD)/tests/cifra/dma_cipher_guard.d
 
 $(BUILD)/gate-dma-tests: $(BUILD)/tests/cifra/gate_dma.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=randomx_blake2b $(SECURITY_V11_WRAP_FLAGS) -o $@
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=randomx_blake2b -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
 .PHONY: gate-dma-test
 gate-dma-test: $(BUILD)/gate-dma-tests
 	$(BUILD)/gate-dma-tests
+
+# Small synthetic loan test; does not allocate the production pool.
+$(BUILD)/pool-loan-tests: $(BUILD)/tests/cifra/pool_loan.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=rx_secure_wipe -o $@
+.PHONY: pool-loan-test
+pool-loan-test: $(BUILD)/pool-loan-tests
+	$(BUILD)/pool-loan-tests
+-include $(BUILD)/tests/cifra/pool_loan.d
+
+# No test provider is linked into production.
+$(BUILD)/instance-entropy-tests: $(BUILD)/tests/cifra/instance_entropy.o $(BUILD)/cifra/instance_entropy.o
+	$(CXX) $^ $(LDFLAGS) $(foreach w,open fstat fstatfs read close rx_direct_getrandom,-Wl,--wrap=$(w)) -o $@
+.PHONY: instance-entropy-test
+instance-entropy-test: $(BUILD)/instance-entropy-tests
+	$(BUILD)/instance-entropy-tests
+-include $(BUILD)/tests/cifra/instance_entropy.d $(BUILD)/cifra/instance_entropy.d
+
+$(BUILD)/signed-seed-tests: $(BUILD)/tests/cifra/signed_seed.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: signed-seed-test
+signed-seed-test: $(BUILD)/signed-seed-tests
+	$(BUILD)/signed-seed-tests
+-include $(BUILD)/tests/cifra/signed_seed.d
+
+.PHONY: signed-seed-host-test
+signed-seed-host-test: $(BUILD)/signed-seed-tests
+	python3 tests/cifra/signed_seed_host.py $(BUILD)/signed-seed-tests
+
+$(BUILD)/volatile-output-tests: $(BUILD)/tests/cifra/volatile_output.o
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=fstatfs -o $@
+.PHONY: volatile-output-test
+volatile-output-test: $(BUILD)/volatile-output-tests
+	$(BUILD)/volatile-output-tests
+-include $(BUILD)/tests/cifra/volatile_output.d
+
+$(BUILD)/transient-cleanup-tests: $(BUILD)/tests/cifra/transient_cleanup.o
+	$(CXX) $^ $(LDFLAGS) $(foreach w,pwrite fdatasync getrandom,-Wl,--wrap=$(w)) -o $@
+.PHONY: transient-cleanup-test
+transient-cleanup-test: $(BUILD)/transient-cleanup-tests
+	$(BUILD)/transient-cleanup-tests
+-include $(BUILD)/tests/cifra/transient_cleanup.d
+
+# Kernel-enforced worker filter with disposable test children. The worker
+# cancellation fixture uses the real filter with substituted platform inputs.
+$(BUILD)/kdf-seccomp-tests: $(BUILD)/tests/cifra/kdf_seccomp.o $(BUILD)/src/direct_syscall_raw.o
+	$(CXX) $^ $(LDFLAGS) -o $@
+KDF_CANCEL_WRAPS = _ZN7rxargon34require_indirect_branch_mitigationEv _ZN7rxargon9Operation7currentEv _ZN7rxargon9Operation9check_dmaEv _ZNK7rxargon9Operation17check_dram_guardsEv _ZN7rxargon13physical_cpusEj _ZN7rxargon18pin_current_threadEi rx_argon2id_fill_segment rx_argon2id_after_slice rx_direct_mlock rx_direct_mlockall pthread_create pthread_join rx_secure_wipe rx_direct_syscall6
+$(BUILD)/kdf-worker-cancel-tests: $(BUILD)/tests/cifra/dma_worker_cancel.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) $(foreach w,$(KDF_CANCEL_WRAPS),-Wl,--wrap=$(w)) -o $@
+# Independent scalar comparison with actual block computation, real seccomp
+# and locked memory; host DMA and physical CPU inventory are test fixtures.
+$(BUILD)/kdf-seccomp-oracle-tests: $(BUILD)/tests/cifra/parallel_fill.o $(BUILD)/tests/cifra/argon2id_scalar_reference.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/tests/cifra/kdf_topology_fixture.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=_ZN7rxargon13physical_cpusEj -Wl,--wrap=_ZN7rxargon34require_indirect_branch_mitigationEv -o $@
+.PHONY: kdf-seccomp-test
+kdf-seccomp-test: $(BUILD)/kdf-seccomp-tests $(BUILD)/kdf-worker-cancel-tests $(BUILD)/kdf-seccomp-oracle-tests
+	$(BUILD)/kdf-seccomp-tests
+	$(BUILD)/kdf-worker-cancel-tests
+	$(BUILD)/kdf-seccomp-oracle-tests
+-include $(BUILD)/tests/cifra/kdf_seccomp.d $(BUILD)/tests/cifra/dma_worker_cancel.d $(BUILD)/tests/cifra/kdf_topology_fixture.d $(BUILD)/tests/cifra/parallel_fill.d
+
+$(BUILD)/trap-guard-tests: tests/cifra/trap_guard.cpp cifra/trap_guard.hpp src/kdf_seccomp.hpp $(BUILD)/src/direct_syscall_raw.o
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(BUILD)/src/direct_syscall_raw.o $(LDFLAGS) -Wl,-z,now -o $@
+.PHONY: trap-guard-test
+trap-guard-test: $(BUILD)/trap-guard-tests
+	$(BUILD)/trap-guard-tests
+
+.PHONY: selinux-sigstop-test
+selinux-sigstop-test:
+	python3 tests/cifra/selinux_sigstop.py
+
+$(BUILD)/argon2id-integrity-tests: $(BUILD)/tests/cifra/argon2id_integrity.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: argon2id-integrity-test
+argon2id-integrity-test: $(BUILD)/argon2id-integrity-tests
+	$(BUILD)/argon2id-integrity-tests
+-include $(BUILD)/tests/cifra/argon2id_integrity.d
+
+$(BUILD)/argon2id-schedule-tests: $(BUILD)/tests/cifra/argon2id_schedule.o
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: argon2id-schedule-test
+argon2id-schedule-test: $(BUILD)/argon2id-schedule-tests
+	$(BUILD)/argon2id-schedule-tests
+	python3 tests/cifra/argon2_power.py
+-include $(BUILD)/tests/cifra/argon2id_schedule.d $(BUILD)/tests/cifra/argon2id_scalar_reference.d
+
+.PHONY: argon2id-power-apply-test
+argon2id-power-apply-test:
+	python3 tests/cifra/argon2_power_apply.py
+	python3 tests/cifra/argon2_masked_reference.py
+
+$(BUILD)/argon2-masked-native-tests: $(BUILD)/tests/cifra/argon2_masked_native.o $(BUILD)/librandomx.a
+	$(CC) $^ $(LDFLAGS) -o $@
+.PHONY: argon2id-masked-native-test
+argon2id-masked-native-test: $(BUILD)/argon2-masked-native-tests $(BUILD)/kdf-seccomp-oracle-tests
+	$(BUILD)/argon2-masked-native-tests
+	$(BUILD)/kdf-seccomp-oracle-tests
+-include $(BUILD)/tests/cifra/argon2_masked_native.d
+
+$(BUILD)/kdf-cpu-policy-tests: $(BUILD)/tests/cifra/kdf_cpu_policy.o
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: kdf-cpu-policy-test
+kdf-cpu-policy-test: $(BUILD)/kdf-cpu-policy-tests
+	$(BUILD)/kdf-cpu-policy-tests
+-include $(BUILD)/tests/cifra/kdf_cpu_policy.d
+
+$(BUILD)/session-ratchet-tests: $(BUILD)/tests/cifra/session_ratchet.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m -o $@
+.PHONY: session-ratchet-test
+session-ratchet-test: $(BUILD)/session-ratchet-tests
+	$(BUILD)/session-ratchet-tests
+-include $(BUILD)/tests/cifra/session_ratchet.d
+
+$(BUILD)/opaque-volume-tests: $(BUILD)/tests/cifra/opaque_volume.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m -o $@
+.PHONY: opaque-volume-test
+opaque-volume-test: $(BUILD)/opaque-volume-tests
+	$(BUILD)/opaque-volume-tests
+-include $(BUILD)/tests/cifra/opaque_volume.d
+
+$(BUILD)/cost-verifier-tests: $(BUILD)/tests/cifra/cost_verifier.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m -o $@
+.PHONY: cost-verifier-test
+cost-verifier-test: $(BUILD)/cost-verifier-tests
+	$(BUILD)/cost-verifier-tests
+-include $(BUILD)/tests/cifra/cost_verifier.d
+
+$(BUILD)/pq-v16-tests: $(BUILD)/tests/cifra/pq_v16.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m -o $@
+.PHONY: pq-v16-test
+pq-v16-test: $(BUILD)/pq-v16-tests
+	$(BUILD)/pq-v16-tests
+-include $(BUILD)/tests/cifra/pq_v16.d
+
+.PHONY: execution-integrity-test
+execution-integrity-test: $(BUILD)/randomx-cifra
+	python3 tests/cifra/execution_integrity.py $<
+
+$(BUILD)/cifra/execution_integrity_signed_fixture.o: cifra/execution_integrity.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DRXC_REQUIRE_BUILD_SIGNATURE -c $< -o $@
+$(BUILD)/execution-signed-fixture: $(BUILD)/tests/cifra/execution_signed_fixture.o $(BUILD)/cifra/execution_integrity_signed_fixture.o $(BUILD)/cifra/execution_integrity_stamp.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) $(INTEGRITY_LD) -static-pie -Wl,--strip-all $(STATIC_CRYPTO_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: execution-signature-test
+execution-signature-test: $(BUILD)/execution-signed-fixture
+	python3 tests/cifra/execution_integrity.py $< --signed-fixture --sealer $(SEAL_ELF)
+
+$(BUILD)/power-guard-tests: $(BUILD)/tests/cifra/power_guard.o $(BUILD)/cifra/power_guard.o
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=posix_spawn -Wl,--wrap=clock_gettime -o $@
+.PHONY: power-guard-test
+power-guard-test: $(BUILD)/power-guard-tests
+	$(BUILD)/power-guard-tests
+-include $(BUILD)/tests/cifra/power_guard.d
+
+$(BUILD)/memory-encryption-tests: $(BUILD)/tests/cifra/memory_encryption.o $(BUILD)/cifra/memory_encryption.o
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: memory-encryption-test
+memory-encryption-test: $(BUILD)/memory-encryption-tests
+	$(BUILD)/memory-encryption-tests
+-include $(BUILD)/tests/cifra/memory_encryption.d
+
+$(BUILD)/argon2-traffic-pages-tests: $(BUILD)/tests/cifra/argon2_traffic_pages.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -Wl,--wrap=mremap -o $@
+.PHONY: argon2-traffic-pages-test
+argon2-traffic-pages-test: $(BUILD)/argon2-traffic-pages-tests
+	$(BUILD)/argon2-traffic-pages-tests
+-include $(BUILD)/tests/cifra/argon2_traffic_pages.d
+
+$(BUILD)/salt-health-tests: $(BUILD)/tests/cifra/salt_health.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: salt-health-test
+salt-health-test: $(BUILD)/salt-health-tests
+	$(BUILD)/salt-health-tests
+-include $(BUILD)/tests/cifra/salt_health.d
+
+$(BUILD)/argon2-vector-clear-tests: $(BUILD)/tests/cifra/argon2_vector_clear.o $(BUILD)/tests/cifra/argon2_vector_probe.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: argon2-vector-clear-test
+argon2-vector-clear-test: $(BUILD)/argon2-vector-clear-tests
+	$(BUILD)/argon2-vector-clear-tests
+-include $(BUILD)/tests/cifra/argon2_vector_clear.d
+$(BUILD)/argon2-worker-arena-tests: $(BUILD)/tests/cifra/argon2_worker_arena.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: argon2-worker-arena-test
+argon2-worker-arena-test: $(BUILD)/argon2-worker-arena-tests
+	$(BUILD)/argon2-worker-arena-tests
+-include $(BUILD)/tests/cifra/argon2_worker_arena.d
+
+$(BUILD)/platform-qualification-tests: $(BUILD)/tests/cifra/platform_qualification.o $(BUILD)/cifra/platform_qualification.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -o $@
+.PHONY: platform-qualification-test
+platform-qualification-test: $(BUILD)/platform-qualification-tests
+	$(BUILD)/platform-qualification-tests
+-include $(BUILD)/tests/cifra/platform_qualification.d
+
+$(BUILD)/snp-attestation-tests: $(BUILD)/tests/cifra/snp_attestation.o $(BUILD)/cifra/snp_attestation.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: snp-attestation-test
+snp-attestation-test: $(BUILD)/snp-attestation-tests
+	python3 tests/cifra/snp_attestation.py $< tools/create_snp_policy.py
+-include $(BUILD)/tests/cifra/snp_attestation.d
+
+$(BUILD)/cet-runtime-tests: $(BUILD)/tests/cifra/cet_runtime.o $(BUILD)/cifra/cet_runtime.o $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -o $@
+.PHONY: cet-runtime-test
+cet-runtime-test: $(BUILD)/cet-runtime-tests
+	$(BUILD)/cet-runtime-tests
+-include $(BUILD)/tests/cifra/cet_runtime.d
+$(BUILD)/swap-guard-tests: $(BUILD)/tests/cifra/swap_guard.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: swap-guard-test
+swap-guard-test: $(BUILD)/swap-guard-tests
+	$(BUILD)/swap-guard-tests
+-include $(BUILD)/tests/cifra/swap_guard.d
+
+$(BUILD)/padded-archive-tests: $(BUILD)/tests/cifra/padded_archive.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: padded-archive-test
+padded-archive-test: $(BUILD)/padded-archive-tests
+	$(BUILD)/padded-archive-tests
+-include $(BUILD)/tests/cifra/padded_archive.d
+
+$(BUILD)/time-guard-tests: $(BUILD)/tests/cifra/time_guard.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -o $@
+.PHONY: time-guard-test
+time-guard-test: $(BUILD)/time-guard-tests
+	python3 tests/cifra/time_guard.py $<
+-include $(BUILD)/tests/cifra/time_guard.d
+
+$(BUILD)/rxc-snp-verifier: $(BUILD)/tools/rxc_snp_verifier.o $(BUILD)/cifra/snp_attestation.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -o $@
+-include $(BUILD)/tools/rxc_snp_verifier.d
+
+.PHONY: snp-channel snp-channel-test
+snp-channel: $(BUILD)/rxc-snp-channel
+$(BUILD)/rxc-snp-channel: $(BUILD)/tools/rxc_snp_channel.o $(BUILD)/cifra/snp_attestation.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -o $@
+-include $(BUILD)/tools/rxc_snp_channel.d
+snp-channel-test: snp-channel
+	python3 tests/cifra/snp_channel.py $(BUILD)/rxc-snp-channel tools/randomx-cifra-snp
+
+.PHONY: channel-padding-test
+channel-padding-test: $(BUILD)/tests/cifra/padding_payload.o
+	$(CXX) $< $(LDFLAGS) -o $(BUILD)/channel-padding-test
+	$(BUILD)/channel-padding-test
+
+.PHONY: channel-formats-test
+channel-formats-test: $(BUILD)/tests/cifra/argon2_gpu_stream.o $(BUILD)/security-v11-tests
+	$(CXX) $(BUILD)/tests/cifra/argon2_gpu_stream.o $(BUILD)/librandomx.a $(LDFLAGS) -o $(BUILD)/channel-gpu-transcript-test
+	$(BUILD)/channel-gpu-transcript-test
+	$(BUILD)/security-v11-tests gate
+	python3 tests/cifra/tpm_pcr_wrapper.py
+
+.PHONY: channel-shares-test
+channel-shares-test: $(BUILD)/tests/cifra/key_shares.o
+	$(CXX) $< $(LDFLAGS) -o $(BUILD)/channel-shares-test
+	$(BUILD)/channel-shares-test
+
+# Public integer / floating-point known-answer checks (#32).
+$(BUILD)/argon2-alu-check-tests: tests/cifra/argon2_alu_check.cpp src/argon2_alu_check.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) -o $@
+.PHONY: argon2-alu-check-test
+argon2-alu-check-test: $(BUILD)/argon2-alu-check-tests
+	$(BUILD)/argon2-alu-check-tests
+	python3 tests/cifra/argon2_voltage_policy.py
+
+.PHONY: wide-kdf-test
+wide-kdf-test: $(BUILD)/security-v11-tests
+	$(BUILD)/security-v11-tests wide
