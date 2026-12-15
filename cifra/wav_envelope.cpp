@@ -1,4 +1,4 @@
-// BSD-3-Clause; native RIFF/WAVE transport for RXCIFR15/16/17.
+// BSD-3-Clause; native RIFF/WAVE transport for RXCIFR15/16/17/18.
 #include "wav_envelope.hpp"
 #include "aead.hpp"
 #include "argon2id_hash.hpp"
@@ -25,7 +25,7 @@ bool magic(const Bytes& b,size_t off,const char* value,size_t n){
 }
 bool archive(const Bytes& b){
     return b.size()>=inner_overhead && magic(b,0,"RXCIFR1",7) &&
-           (b[7]=='5'||b[7]=='6'||b[7]=='7');
+           (b[7]>='5'&&b[7]<='8');
 }
 unsigned profile(const Bytes& b){
     if(b.size()<riff_header||b.size()>max_cover||!is_riff(b)||

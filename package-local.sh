@@ -4,7 +4,7 @@ set -eu
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case $# in 0|1|2) ;; *) echo 'Uso: ./package-local.sh [build-dir] [release-dir]' >&2; exit 2;; esac
 build=${1:-"$src/build-cifra"}
-release=${2:-"$src/../release/RandomX-Cifra-RXCIFR17-v0.17-linux-x86_64-sem-R3"}
+release=${2:-"$src/../release/RandomX-Cifra-RXCIFR18-v0.18-linux-x86_64-sem-R3"}
 [ ! -e "$release" ] && [ ! -L "$release" ] || { echo "Destino já existe: $release" >&2; exit 1; }
 for f in randomx-cifra librandomx.a librandomx-cifra.a; do
     [ -f "$build/$f" ] || { echo "Artefato ausente: $build/$f; rode make -f Makefile.cifra all." >&2; exit 1; }

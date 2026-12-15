@@ -1,5 +1,7 @@
 # RandomX-Cifra v0.17: equações da versão 15
 
+Para novos arquivos sem R3, veja [a adenda RXCIFR18](equacoes-cifra-v0.18.md).
+
 Na ponta reconciliada, a [adenda de reconciliação](EQUACOES-RECONCILIACAO.md)
 prevalece sobre as descrições anteriores para o salt v3, a renovação
 em duas pontas, a barreira temporal e o recibo SNP.

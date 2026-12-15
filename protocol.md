@@ -1,6 +1,6 @@
 # Protocolo atual
 
-Especificacao normativa: equacoes-cifra-v0.16.md. RXCIFR15; schema15/suite5; documentos de versoes anteriores sao historicos. Leia VALIDACAO.md.
+Para novos arquivos sem R3: [RXCIFR18, equações v0.18](equacoes-cifra-v0.18.md) sobre a [base reconciliada](EQUACOES-RECONCILIACAO.md). RXCIFR15/16/17 conservam seus caminhos históricos de leitura. Leia VALIDACAO.md.
 
 
 Adenda 15.1.0: geracao de novos salts requer contador TPM2 conforme TPM-COUNTER.md e equacoes-cifra-v0.17.md. A leitura do salt encapsulado nao incrementa TPM. Layout RXCIFR15 preservado.

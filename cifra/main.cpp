@@ -214,8 +214,8 @@ rxsecure::Array<uint8_t,32> read_pepper_pipe(const std::string& value,const Chec
     return pepper;
 }
 void help(){std::cout<<R"(RandomX-Cifra | cifra v0.17 | Linux x86-64
-Novos arquivos: RXCIFR17 (CTR-FF8192 + ChaCha20 + HMAC-SHA-512/256).
-Leitura: RXCIFR15 (AES-256-GCM), RXCIFR16 e RXCIFR17.
+Novos arquivos: RXCIFR18 (CTR-FF8192 + ChaCha20 + HMAC-SHA-512/256).
+Leitura: RXCIFR15 (AES-256-GCM), RXCIFR16 e RXCIFR17 (legados).
 
   authority-gen --secret-out autoridade.key --public-out autoridade.pub
   policy-sign --authority-key autoridade.key --epoch N --out politica.bin [--lanes N]
@@ -258,8 +258,9 @@ Nos formatos 16/17, HMAC autentica o cabecalho e a camada cifrada.
 Arvore baseada na topologia
 RFC 2627, nao seu protocolo completo de KEKs.
 Um unico fluxo: chave + salt -> BLAKE2b/H' -> XOR -> estado -> RandomX ->
-compara target secreto -> Argon2id/KDK -> HKDF-Expand -> autentica -> CTR.
-HKDF usa HMAC-BLAKE2b-512 e separa DEK (1280 bytes) e chave MAC (32 bytes).
+compara target secreto -> Argon2id/KDK -> derivacao larga -> autentica -> CTR.
+RXCIFR18 usa derivacao propria BLAKE2b-512: DEK (1280 bytes), MAC e ChaCha20 (32 bytes cada).
+seal busca os dois nonces publicos em csprng.xyz; unlock le os nonces do arquivo.
 KDK e destruida antes da cifra de dados; DEK nunca e entrada do Argon2id.
 Chave ativa, KDK, DEK, chave MAC e mascaras usam dois fragmentos XOR na RAM.
 A chave tem 1280 bytes. O target de 1280 bytes e gerado durante seal, salvo
@@ -316,7 +317,7 @@ static int run_main(int argc,char** argv){
     try{
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
-        if(command=="--version"){std::cout<<"RandomX-Cifra sem R3 (base reconciliada) / cifra v0.17 / RXCIFR17 (le RXCIFR15/16) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
+        if(command=="--version"){std::cout<<"RandomX-Cifra sem R3 (base reconciliada) / cifra v0.18 / RXCIFR18 (le RXCIFR15/16/17) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
         if(command=="--roughtime-check"){
             if(argc!=2)throw std::invalid_argument("--roughtime-check nao recebe argumentos");
             cifra::crypto::require();
@@ -626,7 +627,7 @@ static int run_main(int argc,char** argv){
             rxplatform::DmaWatch watch;
             auto check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");watch.check();};
             auto archive=[](const cifra::Bytes& v){
-                return v.size()>=cifra::HEADER_SIZE&&std::memcmp(v.data(),"RXCIFR1",7)==0&&(v[7]=='5'||v[7]=='6'||v[7]=='7');
+                return v.size()>=cifra::HEADER_SIZE&&std::memcmp(v.data(),"RXCIFR1",7)==0&&(v[7]>='5'&&v[7]<='8');
             };
             check();cifra::Access access;
             if(pack){
@@ -634,7 +635,7 @@ static int run_main(int argc,char** argv){
                 if(capacity>cifra::opaque::MAX_CAPACITY)throw std::invalid_argument("Capacidade de slot excedida");
                 const auto a=read_file(args.get("--first"),size_t(capacity),check);
                 const auto b=read_file(args.get("--second"),size_t(capacity),check);
-                if(!archive(a)||!archive(b))throw std::invalid_argument("Informe dois arquivos RXCIFR15/16/17 ja cifrados");
+                if(!archive(a)||!archive(b))throw std::invalid_argument("Informe dois arquivos RXCIFR15/16/17/18 ja cifrados");
                 SecretBytes ca,cb;
                 ca.value=read_file(args.get("--first-key"),1280,check);
                 cb.value=read_file(args.get("--second-key"),1280,check);
@@ -686,7 +687,7 @@ static int run_main(int argc,char** argv){
             cifra::Bytes cover;
             if(args.has("--cover-wav")){
                 cover=read_file(args.get("--cover-wav"),cifra::wav::max_cover,output_check);
-                cifra::wav::require_capacity(cover,padded_size+cifra::HEADER_SIZE+32,output_check);
+                cifra::wav::require_capacity(cover,padded_size+cifra::WIDE_HEADER_SIZE+32,output_check);
             }
             {
                 rxsecure::Array<uint8_t,cifra::padding::block_size> padding_source;
@@ -697,12 +698,13 @@ static int run_main(int argc,char** argv){
             }
             if(stopped)return 130;
             output_check();
+            const auto nonces=cifra::remote::wide_nonces(nullptr,output_check);
             std::array<uint8_t,RX_SALT_VM_ID_BYTES> before{},after{};
             const int generation=rx_salt_generation_id(before.data());
             if(generation!=0&&generation!=1)throw std::runtime_error("Geracao da VM nao verificada");
             uint32_t sequence=cifra::reserve_sequence(state_path,assignment,output_check);
             std::cerr<<"IV reservado. Cifrando arquivo...\n";
-            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,true,output_check);
+            e=cifra::seal(e,s.key,plain.value,s.target,assignment,sequence,access,nonces,true,output_check);
             if(stopped)return 130;
             output_check();
             auto encoded=e.serialize();
@@ -734,7 +736,7 @@ static int run_main(int argc,char** argv){
             }
             if(command=="info"){
                 const auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_ENVELOPE));
-                std::cout<<"Formato: RXCIFR"<<e.version<<"\nCifra: v0.17, estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; "<<(e.version!=cifra::FORMAT_VERSION?"ChaCha20 + HMAC-SHA512/256 externo":"AES-256-GCM externo")<<"\nEpoca declarada: "<<e.policy.epoch<<(e.padded?"\nBytes com padding: ":"\nBytes originais: ")<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
+                std::cout<<"Formato: RXCIFR"<<e.version<<"\nCifra: "<<(e.version==cifra::WIDE_FORMAT_VERSION?"v0.18":"legada")<<", estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; "<<(e.version!=cifra::FORMAT_VERSION?"ChaCha20 + HMAC-SHA512/256 externo":"AES-256-GCM externo")<<"\nEpoca declarada: "<<e.policy.epoch<<(e.padded?"\nBytes com padding: ":"\nBytes originais: ")<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
             }
             if(stopped)return 130;
             cifra::Access access;SecretBytes plain;

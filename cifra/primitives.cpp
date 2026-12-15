@@ -98,4 +98,14 @@ Key initial_state(const SecretKey& key,const Salt& salt){
     wipe(mixed.data(),mixed.size());
     Key root;std::copy(expanded.data.begin(),expanded.data.end(),root.begin());return root;
 }
+Key initial_state_v18(const SecretKey& key,const Salt& salt,const rxsecure::WideNonce& nonce){
+    // Preserve the existing salt/pepper/header-bound initialization as
+    // context, not as the sole secret input. Each branch rereads all of K.
+    const Key legacy=initial_state(key,salt);
+    auto shared=rxsecure::derive_wide_v18(rxsecure::WideRole::root,key,nonce,legacy.data(),legacy.size());
+    Key root;
+    const Key zero;
+    shared.xor_into(root.data(),zero.data(),0,root.size());
+    return root;
+}
 }
