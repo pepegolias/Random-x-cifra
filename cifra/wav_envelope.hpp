@@ -1,4 +1,4 @@
-// BSD-3-Clause; native RIFF/WAVE transport for RXCIFR15.
+// BSD-3-Clause; native RIFF/WAVE transport for RXCIFR15–18.
 #pragma once
 #include "cifra.hpp"
 #include <functional>

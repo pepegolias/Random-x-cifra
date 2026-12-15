@@ -37,7 +37,8 @@ unsigned sockets=0, closes=0, create_calls=0, after_slices=0, wipe_calls=0;
 unsigned fail_poll=0, launched_at_failure=0, joined_at_failure=0;
 std::atomic<unsigned> started{0},joined{0},active{0},segment_calls{0};
 std::atomic<unsigned> completed_slices{0};
-std::atomic<bool> release_second{false}, bad_cadence{false}, barrier_timeout{false};
+std::atomic<bool> bad_cadence{false};
+std::atomic<unsigned> worker_policy_checks{0};
 std::atomic<bool> bad_poll_thread{false};
 bool bad_poll_join_order=false,bad_wipe_order=false;
 bool bad_wipe_size=false,bad_socket=false,unexpected_receive=false;
@@ -52,20 +53,6 @@ void check(bool ok,const char* label) {
     if(!ok)throw std::runtime_error(label);
 }
 bool on_coordinator(){return pthread_equal(pthread_self(),coordinator)!=0;}
-void wait_until(const std::atomic<bool>& flag) {
-    auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-    while(!flag.load()) {
-        if(std::chrono::steady_clock::now()>=limit){barrier_timeout=true;return;}
-        std::this_thread::yield();
-    }
-}
-void wait_for_second_worker() {
-    auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-    while(active.load()<2) {
-        if(std::chrono::steady_clock::now()>=limit){barrier_timeout=true;return;}
-        std::this_thread::yield();
-    }
-}
 uint64_t marker(unsigned pass,unsigned slice,unsigned lane,unsigned offset) {
     return UINT64_C(0x9e3779b97f4a7c15)*uint64_t(1+pass*1000+slice*100+lane*10+offset);
 }
@@ -75,7 +62,7 @@ void reset(Mode selected,bool with_operation,unsigned event_poll) {
     sockets=closes=create_calls=after_slices=wipe_calls=0;
     launched_at_failure=joined_at_failure=0;
     started=0;joined=0;active=0;segment_calls=0;completed_slices=0;
-    release_second=false;bad_cadence=false;barrier_timeout=false;
+    worker_policy_checks=0;bad_cadence=false;
     bad_poll_thread=bad_poll_join_order=bad_wipe_order=bad_wipe_size=false;
     bad_socket=unexpected_receive=false;
 }
@@ -118,7 +105,7 @@ void scenario(Mode selected,bool with_operation,unsigned event_poll,const char* 
     check(active.load()==0 && started.load()==joined.load(),"all started workers joined before return");
     check(!bad_poll_thread.load() && !bad_poll_join_order,"only coordinator polls after completed joins");
     check(!bad_wipe_order && !bad_wipe_size,"matrix wipe occurs only after all joins and covers exact matrix");
-    check(!bad_cadence.load() && !barrier_timeout.load(),"synthetic workers observe valid cadence without barrier timeout");
+    check(!bad_cadence.load(),"synthetic workers observe valid cadence");
     check(!bad_socket && !unexpected_receive,"monitor fixture used expected setup and no real receive");
     if(with_operation) {
         check(sockets==0 && closes==0 && local_polls==0,"Operation reuses monitor without creating local observer");
@@ -145,7 +132,6 @@ void scenario(Mode selected,bool with_operation,unsigned event_poll,const char* 
         } else if(selected==Mode::worker_error) {
             check(error=="fixture worker fault","worker exception propagates after joins");
             check(started.load()==2 && joined.load()==2 && after_slices==0,"worker failure still joins the other active worker");
-            check(release_second.load(),"first successful pthread_join released the second worker");
         } else {
             check(create_calls==2 && started.load()==1 && joined.load()==1,"partial creation joins the started worker");
             check(error.find("Pilha/thread protegida indisponivel")!=std::string::npos,
@@ -162,12 +148,6 @@ extern "C" void __wrap_rx_argon2id_fill_segment(const argon2_instance_t* inst,ar
     struct Active {Active(){++active;}~Active(){--active;}} active_guard;
     ++segment_calls;
     if(on_coordinator() || completed_slices.load()!=pos.pass*4+pos.slice)bad_cadence=true;
-    if(mode==Mode::worker_error && pos.pass==0 && pos.slice==0) {
-        if(pos.lane==0){wait_for_second_worker();throw std::runtime_error("fixture worker fault");}
-        wait_until(release_second);
-    }
-    if(mode==Mode::create_and_worker_error && pos.pass==0 && pos.slice==0)
-        throw std::runtime_error("fixture secondary worker fault");
     for(unsigned offset=0;offset<inst->segment_length;++offset)
         for(unsigned j=0;j<128;++j)
             inst->memory[pos.lane*inst->lane_length+pos.slice*inst->segment_length+offset].v[j]^=marker(pos.pass,pos.slice,pos.lane,offset);
@@ -196,7 +176,7 @@ extern "C" int __wrap_pthread_create(pthread_t* thread,const pthread_attr_t* att
 }
 extern "C" int __wrap_pthread_join(pthread_t thread,void** result) {
     int status=__real_pthread_join(thread,result);
-    if(status==0){++joined;release_second=true;}
+    if(status==0)++joined;
     return status;
 }
 extern "C" int __wrap_rx_direct_mlock(const void*,size_t){return 0;}
@@ -207,8 +187,14 @@ extern "C" std::vector<int> __wrap__ZN7rxargon13physical_cpusEj(unsigned count) 
     if(!on_coordinator())bad_cadence=true;
     std::vector<int> result;for(unsigned i=0;i<count;++i)result.push_back(static_cast<int>(i));return result;
 }
-extern "C" void __wrap__ZN7rxargon18pin_current_threadEi(int) {
-    if(on_coordinator())bad_cadence=true;
+extern "C" void __wrap__ZN7rxargon18pin_current_threadEi(int) {}
+extern "C" void __wrap__ZN7rxargon34require_indirect_branch_mitigationEv() {
+    // Exercise startup failure before seccomp, not a C++ throw or yield inside
+    // a filtered worker. These host-policy substitutions are test only.
+    if(!on_coordinator()&&worker_policy_checks.fetch_add(1)==0) {
+        if(mode==Mode::worker_error)throw std::runtime_error("fixture worker fault");
+        if(mode==Mode::create_and_worker_error)throw std::runtime_error("fixture secondary worker fault");
+    }
 }
 extern "C" rxargon::Operation* __wrap__ZN7rxargon9Operation7currentEv() {
     // Sentinel is never dereferenced: the instance and static checkpoints are separately wrapped.

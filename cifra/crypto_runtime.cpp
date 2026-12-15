@@ -34,6 +34,8 @@ struct Runtime {
         rxsecure::require();
         if(CRYPTO_set_mem_functions(malloc_ssl,realloc_ssl,free_ssl)!=1)
             throw std::runtime_error("OpenSSL foi inicializado sem alocador protegido; recusado");
+        if(OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG,nullptr)!=1)
+            throw std::runtime_error("Falha ao inicializar OpenSSL sem configuracao externa");
     }
     ~Runtime(){OPENSSL_cleanup();}
 };

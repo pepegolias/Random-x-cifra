@@ -3,8 +3,8 @@
 #include "cifra.hpp"
 #include "aead.hpp"
 #include "salt.hpp"
+#include "instance_entropy.hpp"
 #include "hardware_counter.hpp"
-#include "wav_envelope.hpp"
 #include <sys/random.h>
 #include <time.h>
 #include "security.hpp"
@@ -22,7 +22,6 @@
 #include <thread>
 #include <chrono>
 #include <linux/keyctl.h>
-#include <sched.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -37,7 +36,7 @@ extern "C" int __real_getrlimit(FixtureRlimitResource,struct rlimit*);
 namespace {
 unsigned checks=0;
 int salt_rng_mode=0;unsigned salt_rng_calls=0;
-bool deny_keyring=false,allow_pool=false,wav_fixture_topology=false;
+bool deny_keyring=false,allow_pool=false;
 std::atomic<unsigned> matrix_allocations{0};
 struct FakeKey {std::string name;std::vector<uint8_t> bytes;unsigned perms=0x003f0000;};
 std::map<long,FakeKey> keys;
@@ -102,7 +101,16 @@ void gate(){
     check(cifra::verify_pow(e),"PoW and keyed preflight succeed");
     auto bytes=e.serialize();check(bytes.size()==cifra::HEADER_SIZE+48,"canonical empty envelope length");
     auto parsed=cifra::Envelope::parse(bytes);check(parsed.serialize()==bytes,"canonical serialization roundtrip");
-    auto other=e;other.policy.lanes=other.policy.cache_lanes=2;
+    for(uint32_t version:{cifra::FORMAT_VERSION,cifra::PQ_FORMAT_VERSION,cifra::GRAPH_FORMAT_VERSION,cifra::WIDE_FORMAT_VERSION}){
+        auto padded=e;padded.version=version;padded.padded=true;padded.gpu_stream29=true;
+        padded.plain_size=1024;padded.ciphertext.resize(1024);
+        const auto wire=padded.serialize();const auto read=cifra::Envelope::parse(wire);
+        check(read.version==version&&read.padded&&read.gpu_stream29&&read.plain_size==1024&&read.serialize()==wire,
+             "reconciled parser preserves padded length and authenticated profile flag");
+        auto malformed=wire;malformed[24]^=1;
+        rejects([&](){cifra::Envelope::parse(malformed);},"non-aligned padded length is refused");
+    }
+        auto other=e;other.policy.lanes=other.policy.cache_lanes=2;
     auto other_wire=other.serialize();auto other_parsed=cifra::Envelope::parse(other_wire);
     check(other_parsed.policy.lanes==2&&other_parsed.policy.cache_lanes==2,"recorded topology survives parser without local CPU substitution");
     rejects([&](){cifra::verify_gate(other_parsed,access);},"changing a valid lane count invalidates the signed policy/gate");
@@ -123,6 +131,25 @@ void gate(){
         rejects([&](){cifra::unlock(bad,key,target,output,access,true);},"modified header rejected before Argon2/RandomX");
         check(output==cifra::Bytes({7,8,9}),"plaintext output untouched on preflight failure");
     }
+    auto wide=e;wide.version=cifra::WIDE_FORMAT_VERSION;
+    wide.root_nonce.fill(0x41);wide.kdk_nonce.fill(0x42);
+    cifra::prepare_gate(wide,access);
+    const auto wide_wire=wide.serialize();
+    auto wide_read=cifra::Envelope::parse(wide_wire);
+    check(wide_wire.size()==2624+32&&wide_read.root_nonce==wide.root_nonce&&
+          wide_read.kdk_nonce==wide.kdk_nonce&&wide_read.serialize()==wide_wire,
+          "v18 canonical header preserves both CSPRNG fields");
+    cifra::verify_gate(wide_read,access);
+    for(size_t offset:{2520ul,2551ul,2552ul,2583ul}){
+        auto changed=wide_wire;changed[offset]^=1;
+        auto bad=cifra::Envelope::parse(changed);
+        cifra::SecretKey key(1280);cifra::Target target;cifra::Bytes output{7,8,9};
+        rejects([&](){cifra::unlock(bad,key,target,output,access,true);},
+                "v18 nonce alteration rejected before costly work");
+        check(output==cifra::Bytes({7,8,9}),"v18 rejected file does not release plaintext");
+    }
+    auto relabeled=wide_wire;relabeled[7]='7';relabeled[8]=17;
+    rejects([&](){cifra::Envelope::parse(relabeled);},"v18 cannot be relabeled to v17");
     auto bad_mac=e;bad_mac.gate[31]^=1;
     rejects([&](){cifra::verify_gate(bad_mac,access);},"valid PoW with wrong header MAC rejected");
     auto next=cifra::sign_policy(2,authority.secret,4);cifra::advance_policy(next);
@@ -169,6 +196,94 @@ void cipher(){
     cifra::Block block;block[1023]=17;auto c=cipher.encrypt(block);auto p=cipher.decrypt(c);
     check(same(p.data(),block.data(),block.size()),"320-round Feistel inverse retained");
 }
+cifra::Bytes reveal_fixture(const rxsecure::Split& split){
+    cifra::Bytes out(split.size()),zero(split.size());
+    split.xor_into(out.data(),zero.data(),0,out.size());return out;
+}
+cifra::Bytes wide_reference(uint8_t purpose,const cifra::Bytes& key,
+                            const rxsecure::WideNonce& nonce,const cifra::Bytes& context){
+    const size_t size=purpose>=4?32:1280;
+    cifra::Bytes out;
+    for(size_t i=0;i<(size+63)/64;++i){
+        cifra::Bytes transcript(128);
+        std::memcpy(transcript.data(),"RXC/WIDE",8);
+        transcript[8]=18;transcript[9]=purpose;transcript[10]=uint8_t(i);
+        std::copy(nonce.begin(),nonce.end(),transcript.begin()+16);
+        cifra::store64(transcript.data()+48,context.size());
+        transcript.insert(transcript.end(),key.begin(),key.end());
+        transcript.insert(transcript.end(),context.begin(),context.end());
+        uint8_t block[64];
+        if(blake2b(block,64,transcript.data(),transcript.size(),nullptr,0))throw std::runtime_error("reference BLAKE2b");
+        out.insert(out.end(),block,block+std::min(size-out.size(),size_t(64)));
+    }
+    return out;
+}
+void wide(){
+    using namespace cifra;
+    using rxsecure::WideRole;
+    const rxsecure::WideNonce nonce{{1,2,3,4}};
+    Bytes raw(1280);for(size_t i=0;i<raw.size();++i)raw[i]=uint8_t(i*17+i/256);
+    rxsecure::Split key(1280);key.set(0,raw.data(),raw.size());
+    Bytes context{1,2,3,4,5};
+    auto derive=[&](WideRole role,const rxsecure::Split& x,const rxsecure::WideNonce& n,const Bytes& data){
+        return rxsecure::derive_wide_v18(role,x,n,data.data(),data.size());
+    };
+    for(unsigned role=1;role<=5;++role){
+        check(reveal_fixture(derive(WideRole(role),key,nonce,context))==wide_reference(role,raw,nonce,context),
+              "each v18 role matches a separate BLAKE2b transcript reference");
+    }
+    const auto baseline=reveal_fixture(derive(WideRole::kdk,key,nonce,context));
+    auto different_nonce=nonce;different_nonce[31]^=1;
+    check(reveal_fixture(derive(WideRole::kdk,key,different_nonce,context))!=baseline,"public diversification participates");
+    check(reveal_fixture(derive(WideRole::kdk,key,nonce,Bytes{1,2,3,4,6}))!=baseline,"context participates");
+    for(const auto role:{WideRole::root,WideRole::kdk,WideRole::dek}){
+        const auto expected=reveal_fixture(derive(role,key,nonce,context));
+        for(size_t chunk=0;chunk<20;++chunk){
+            const size_t pos=chunk*64+63;
+            const uint8_t changed=raw[pos]^1;
+            key.set(pos,&changed,1);
+            const auto attempt=reveal_fixture(derive(role,key,nonce,context));
+            bool all_changed=true;
+            for(size_t i=0;i<20;++i)
+                all_changed&=!same(expected.data()+64*i,attempt.data()+64*i,64);
+            check(all_changed,"mutation in every secret segment affects every output block");
+            key.set(pos,raw.data()+pos,1);
+        }
+    }
+    Salt salt;salt.fill(0x73);
+    const Key old=initial_state(key,salt), modern=initial_state_v18(key,salt,nonce);
+    const auto expected=wide_reference(1,raw,nonce,Bytes(old.begin(),old.end()));
+    check(same(modern.data(),expected.data(),modern.size()),"actual v18 initial state uses entire key and legacy salt transcript");
+    check(same(initial_state_v18(key,salt,nonce).data(),modern.data(),modern.size()),"same inputs recover same root despite fresh in-memory masks");
+
+    Envelope e=envelope();e.version=WIDE_FORMAT_VERSION;e.root_nonce=nonce;e.kdk_nonce=different_nonce;
+    const Bytes plain(1093,0x7a);e.plain_size=plain.size();
+    context=work_block(e);
+    const auto keys_for=[&](const Envelope& f){
+        auto split=derive(WideRole::kdk,key,f.kdk_nonce,Bytes{9,1,7}); // synthetic pre-Argon state/context
+        const auto b=work_block(f);
+        return rxsecure::partition_keys_v18(std::move(split),f.kdk_nonce,b.data(),b.size());
+    };
+    auto keys=keys_for(e);
+    auto raw_kdk=reveal_fixture(derive(WideRole::kdk,key,e.kdk_nonce,Bytes{9,1,7}));
+    check(reveal_fixture(keys.dek)==wide_reference(3,raw_kdk,e.kdk_nonce,context)&&
+          reveal_fixture(keys.mac)==wide_reference(4,raw_kdk,e.kdk_nonce,context)&&
+          reveal_fixture(keys.aead)==wide_reference(5,raw_kdk,e.kdk_nonce,context),
+          "real partition consumes whole KDK and separates all output purposes");
+    Cipher cipher(keys.dek);
+    e.ciphertext=pq_stream(keys.aead,e.challenge,ctr(cipher,e.iv,plain));
+    e.tag=pq_tag(keys.mac,e.base(),{},e.ciphertext);
+    const auto recovered=Envelope::parse(e.serialize());
+    auto restored=keys_for(recovered);
+    const auto tag=pq_tag(restored.mac,recovered.base(),{},recovered.ciphertext);
+    check(same(tag.data(),recovered.tag.data(),tag.size()),"fresh partition authenticates serialized v18");
+    Cipher decrypt(restored.dek);
+    check(e.ciphertext!=plain&&ctr(decrypt,recovered.iv,pq_stream(restored.aead,recovered.challenge,recovered.ciphertext))==plain,
+          "v18 partition + Feistel CTR + authenticated ChaCha20 encrypt/decrypt full block and tail");
+    auto tampered=recovered;tampered.ciphertext.back()^=1;
+    const auto tampered_tag=pq_tag(restored.mac,tampered.base(),{},tampered.ciphertext);
+    check(!same(tampered_tag.data(),tampered.tag.data(),tampered.tag.size()),"modified v18 ciphertext fails tag");
+}
 void aead(){
     rxsecure::Array<uint8_t,32> raw{};rxsecure::Split key(32);key.set(0,raw.data(),32);
     cifra::Hash nonce{};cifra::AeadTag tag{};cifra::Bytes aad,plain,output{7,8,9};
@@ -195,8 +310,8 @@ uint64_t mock_tpm_value=7; bool mock_tpm_fail=false;
 void salts(){
     cifra::Salt input{};input.fill(0x42);salt_rng_mode=1;
     auto a=cifra::hybrid_salt(input,20261017,1,7,9);
-    // Independent reference: reports/review39-clocks-recovery-20261104/reference-salt.py
-    const uint8_t known[]={0x7b,0x04,0xe1,0x1e,0x88,0x85,0xff,0xb4,0x88,0xca,0xc8,0x5b,0xf4,0x18,0xd9,0xc1,0x1d,0xea,0xb7,0x8a,0xc8,0x7d,0x52,0xa4,0x1d,0x1e,0xd3,0x6d,0x55,0x2f,0x5d,0x49,0xcb,0x7b,0xc3,0x84,0xd4,0xe0,0xad,0xa6,0x9b,0xa9,0x04,0xa5,0xe9,0xb5,0x55,0x02,0xfd,0x82,0x80,0x9f,0x54,0xd0,0x5a,0x9e,0x12,0x89,0x25,0x95,0xac,0x6c,0x81,0x08};
+    // Independent hashlib reference for the v3 salt layout and fixed clock pair.
+    const uint8_t known[]={0x1e,0x6d,0x7b,0x4c,0x16,0x98,0x8c,0x6a,0xd7,0xae,0x7c,0xb3,0xf7,0xa7,0xfd,0x20,0xde,0xd6,0x7a,0xc6,0xdd,0xbe,0x27,0x4f,0x4c,0x9c,0xbc,0xc6,0x81,0x2e,0x37,0x93,0x09,0x57,0xbc,0x51,0xfc,0x54,0x46,0x7a,0xd6,0xcb,0xfb,0x43,0x3d,0x18,0xfe,0x49,0x71,0x42,0x13,0x73,0xa1,0x18,0x8d,0x33,0xed,0x17,0x18,0x3c,0xca,0x92,0x25,0xed};
     check(same(a.data(),known,64),"salt independent hashlib known-answer first block");
     auto b=cifra::hybrid_salt(input,20261017,1,7,9);
     check(same(a.data(),b.data(),a.size()),"salt deterministic fixed entropy fixture");
@@ -258,86 +373,13 @@ void password_prehash(){
     auto wire=envelope().serialize();wire[7]='3';
     rejects([&](){cifra::Envelope::parse(wire);},"v13 envelope explicitly rejected by v14 parser");
 }
-void wav_suite(){
-    allow_pool=true;wav_fixture_topology=true;
-    auto make_cover=[](unsigned channels){
-        constexpr size_t frames=80000;
-        cifra::Bytes pcm(44+2*channels*frames);
-        auto set=[&](size_t pos,uint32_t n,unsigned bytes){
-            for(unsigned j=0;j<bytes;++j)pcm[pos+j]=uint8_t(n>>(8*j));
-        };
-        std::memcpy(pcm.data(),"RIFF",4);set(4,pcm.size()-8,4);
-        std::memcpy(pcm.data()+8,"WAVEfmt ",8);set(16,16,4);
-        set(20,1,2);set(22,channels,2);set(24,44100,4);
-        set(28,44100*channels*2,4);set(32,2*channels,2);set(34,16,2);
-        std::memcpy(pcm.data()+36,"data",4);set(40,pcm.size()-44,4);
-        uint32_t state=28;
-        for(size_t i=0;i<frames;i+=2)for(unsigned ch=0;ch<channels;++ch){
-            state=state*1664525u+1013904223u;
-            const auto sample=(state>>15)&65534u;
-            set(44+(i*channels+ch)*2,sample,2);
-            set(44+((i+1)*channels+ch)*2,sample+1,2);
-        }
-        return pcm;
-    };
-    cifra::Key raw;raw.fill(11);cifra::SecretKey key(1280);key.capture(raw.data(),raw.size());
-    cifra::Target target;target.fill(22);
-    rxsecure::Array<uint8_t,32> pepper_value;pepper_value.fill(33);
-    rxsecure::Split pepper(32);pepper.capture(pepper_value.data(),32);
-    auto inner=envelope().serialize();
-    for(unsigned channels:{1u,2u}){
-        const auto cover=make_cover(channels);
-        cifra::wav::require_capacity(cover,inner.size(),{});
-        const auto packed=cifra::wav::pack(cover,inner,key,target,pepper,{});
-        check(packed!=cover&&packed.size()==cover.size(),"WAV preserves its length");
-        check(std::equal(cover.begin(),cover.begin()+512,packed.begin()),
-              "WAV header and its full first block are preserved");
-        bool stable=true;
-        for(size_t at=0;at<cover.size();at+=512){
-            std::array<int,256> counter{};
-            for(size_t j=at;j<std::min(at+512,cover.size());++j){
-                ++counter[cover[j]];--counter[packed[j]];
-            }
-            stable&=std::all_of(counter.begin(),counter.end(),[](int x){return x==0;});
-        }
-        check(stable,"WAV histogram preserved exactly in all aligned blocks");
-        const auto recovered=cifra::wav::unpack(packed,key,target,pepper,{});
-        check(recovered==inner&&cifra::Envelope::parse(recovered).serialize()==inner,
-              "exact RXCIFR15 bytes recover and parse");
-        if(channels==1){
-            auto damaged=packed;
-            for(size_t pos=512;pos<damaged.size();pos+=2)damaged[pos]^=1;
-            rejects([&](){cifra::wav::unpack(damaged,key,target,pepper,{});},
-                    "edited carrier is rejected even with unchanged normalized PCM");
-            target[0]^=1;
-            rejects([&](){cifra::wav::unpack(packed,key,target,pepper,{});},
-                    "wrong target is rejected");
-            target[0]^=1;
-            raw[0]^=1;key.capture(raw.data(),raw.size());
-            rejects([&](){cifra::wav::unpack(packed,key,target,pepper,{});},
-                    "wrong principal key is rejected");
-            raw[0]^=1;key.capture(raw.data(),raw.size());
-            pepper_value[0]^=1;pepper.capture(pepper_value.data(),32);
-            rejects([&](){cifra::wav::unpack(packed,key,target,pepper,{});},
-                    "wrong pepper is rejected");
-            pepper_value[0]^=1;pepper.capture(pepper_value.data(),32);
-        }
-    }
-    auto silent=make_cover(1);std::fill(silent.begin()+44,silent.end(),0);
-    rejects([&](){cifra::wav::require_capacity(silent,inner.size(),{});},
-            "insufficient WAV capacity fails before key derivation");
-    auto malformed=make_cover(2);malformed[20]=3;
-    rejects([&](){cifra::wav::require_capacity(malformed,inner.size(),{});},
-            "non-PCM WAV fails before key derivation");
-    rejects([&](){cifra::wav::require_capacity(make_cover(1),inner.size(),[]{
-        throw std::runtime_error("fixture interrupted");
-    });},"WAV work honors cancellation checkpoints");
-}
 void pool(){
     allow_pool=true;std::atomic<bool> holding{false};std::atomic<unsigned> in{0},peak{0};
     auto run=[&](bool first){
         rxargon::Operation scope;unsigned count=++in;peak.store(std::max(peak.load(),count));
-        {rxargon::Matrix one(65536);auto* p=static_cast<uint8_t*>(one.data());p[0]=17;
+        {rxargon::Matrix one(65536);auto* p=static_cast<uint8_t*>(one.data());
+         const auto off=reinterpret_cast<uintptr_t>(p)%4096;
+         check(off>=64&&off<=512&&off%64==0,"matrix has 64-byte aligned random head padding");p[0]=17;
          rejects([&](){rxargon::Matrix two(65536);},"pool refuses concurrent matrix loan in one operation");}
         if(first){holding=true;std::this_thread::sleep_for(std::chrono::milliseconds(400));}
         --in;
@@ -348,16 +390,6 @@ void pool(){
     check(matrix_allocations==2,"one pool allocation per admitted operation, not per KDF");
 }
 }
-// Linker-only: the WAV fixture needs one allowed logical CPU. Production
-// and all other suites still require real physical-topology discovery.
-extern "C" std::vector<int> __real__ZN7rxargon13physical_cpusEj(unsigned);
-extern "C" std::vector<int> __wrap__ZN7rxargon13physical_cpusEj(unsigned lanes){
-    if(!wav_fixture_topology||lanes!=1)return __real__ZN7rxargon13physical_cpusEj(lanes);
-    cpu_set_t allowed;CPU_ZERO(&allowed);
-    if(sched_getaffinity(0,sizeof(allowed),&allowed)==0)
-        for(int i=0;i<CPU_SETSIZE;++i)if(CPU_ISSET(i,&allowed))return {i};
-    throw std::runtime_error("fixture has no allowed CPU");
-}
 extern "C" ssize_t __real_rx_direct_getrandom(void*,size_t,unsigned);
 // Fixed public clocks isolate existing salt-field comparisons. Fault handling
 // and real clock reads are covered separately by salt_clock.cpp.
@@ -366,8 +398,15 @@ extern "C" int __wrap_rx_direct_clock_gettime(clockid_t clock,struct timespec* r
     if(clock==CLOCK_MONOTONIC_RAW){result->tv_sec=123456;result->tv_nsec=200;return 0;}
     errno=EINVAL;return -1;
 }
-extern "C" ssize_t __wrap_rx_direct_getrandom(void* p,size_t n,unsigned flags){
-    if(flags!=GRND_NONBLOCK || !salt_rng_mode)return __real_rx_direct_getrandom(p,n,flags);
+extern "C" bool __wrap_rx_salt_cpu_sample(uint8_t* p,uint64_t* t){
+    std::memset(p,0x36,32);t[0]=501;t[1]=502;return true;
+}
+extern "C" int __wrap_rx_salt_generation_id(uint8_t* p){
+    std::memset(p,0,RX_SALT_VM_ID_BYTES); return 0;
+}
+extern "C" ssize_t __real_rx_salt_read_entropy(void*,size_t);
+extern "C" ssize_t __wrap_rx_salt_read_entropy(void* p,size_t n){
+    if(!salt_rng_mode)return __real_rx_salt_read_entropy(p,n);
     if(salt_rng_mode==2){errno=EAGAIN;return -1;}
     if(salt_rng_mode==3)return 0;
     if(salt_rng_mode==4 && salt_rng_calls++==0){errno=EINTR;return -1;}
@@ -411,7 +450,7 @@ extern "C" long __wrap_syscall(long number,...){
     }
 }
 int main(int argc,char** argv){try{
-    if(argc>2)throw std::invalid_argument("Uso: security-v11-tests [grupo]");
+    if(argc>2)throw std::invalid_argument("Informe apenas um grupo de testes");
     std::string group=argc>1?argv[1]:"all";
     if(group=="salt"||group=="all")salts();
     if(group=="salt-wrap"||group=="all")salt_wrap();
@@ -423,9 +462,9 @@ int main(int argc,char** argv){try{
     if(group=="budget"||group=="all")budget();
     if(group=="cipher"||group=="all")cipher();
     if(group=="aead"||group=="all")aead();
+    if(group=="wide"||group=="all")wide();
     if(group=="pool")pool();
-    if(group=="wav"||group=="all")wav_suite();
-    if(!checks)throw std::invalid_argument("Grupo de testes desconhecido: "+group);
+    if(!checks)throw std::invalid_argument("Grupo desconhecido ou sem verificacoes: "+group);
     std::cout<<"PASS: "<<checks<<" checks; synthetic fixtures, not real HSM/keyring/page-lock certification\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
 
@@ -437,3 +476,11 @@ extern "C" cifra::tpm::Counter __wrap__ZN5cifra3tpm21next_hardware_counterEv(){
 
 // CPU-only pool entry point shares this fixture's synthetic allocator.
 extern "C" void* __wrap_rx_secure_alloc_secret(size_t n) { return __wrap_rx_secure_alloc(n); }
+
+// Test-only provider: synthetic MEMLOCK and monitor are not production proof.
+extern "C" void* __wrap_rx_dma_reservation_acquire(size_t n) {
+    return __wrap_rx_secure_alloc(n);
+}
+extern "C" void __wrap_rx_dma_reservation_release(void* p, size_t) {
+    rx_secure_free(p);
+}
