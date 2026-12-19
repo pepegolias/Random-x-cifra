@@ -39,13 +39,22 @@ RX_OBJ = $(addprefix $(BUILD)/src/,$(addsuffix .o,$(RX_CPP) $(RX_C))) $(BUILD)/s
 CIFRA_OBJ = $(BUILD)/cifra/roughtime.o $(BUILD)/cifra/time_guard.o $(BUILD)/cifra/padded_archive.o $(BUILD)/cifra/swap_guard.o $(BUILD)/cifra/salt_health.o $(BUILD)/cifra/pq_transport.o $(BUILD)/cifra/cpu_entropy.o $(BUILD)/cifra/cost_verifier.o $(BUILD)/cifra/opaque_volume.o $(BUILD)/cifra/session_ratchet.o $(BUILD)/cifra/hardware_counter.o $(BUILD)/cifra/instance_entropy.o $(BUILD)/cifra/signed_seed.o $(BUILD)/cifra/salt.o $(BUILD)/cifra/salt_clock.o $(BUILD)/cifra/aead.o $(BUILD)/cifra/wav_envelope.o $(BUILD)/cifra/cifra.o $(BUILD)/cifra/primitives.o $(BUILD)/cifra/security.o $(BUILD)/cifra/crypto_runtime.o
 .PHONY: all clean test security-test pepper-input-test offline-test hardening-test partition-test entropy-test network-test
 all: $(BUILD)/randomx-cifra $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-$(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(BUILD)/tests/cifra/salt_transcript_fixture.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_salt_validate_sources -Wl,--wrap=rx_salt_condition_and_check -Wl,--wrap=rx_salt_generation_id -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+SECURITY_FIXTURES = $(BUILD)/tests/cifra/salt_transcript_fixture.o $(BUILD)/tests/cifra/dma_watch_success_fixture.o
+SECURITY_FIXTURE_WRAPS = rx_direct_mlock rx_direct_mlockall rx_secure_alloc rx_secure_alloc_secret syscall getrlimit rx_salt_validate_sources rx_salt_condition_and_check rx_salt_generation_id rx_salt_cpu_sample rx_salt_read_entropy rx_direct_clock_gettime rx_dma_preflight _ZN5cifra3tpm21next_hardware_counterEv _ZN7rxargon13physical_cpusEj _ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m
+$(BUILD)/security-v11-tests: $(BUILD)/tests/cifra/security_v11.o $(SECURITY_FIXTURES) $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto $(foreach sym,$(SECURITY_FIXTURE_WRAPS),-Wl,--wrap=$(sym)) -o $@
 security-test: $(BUILD)/security-v11-tests
 	$(BUILD)/security-v11-tests all
 	$(BUILD)/security-v11-tests pool
-$(BUILD)/pepper-input-tests: $(BUILD)/tests/cifra/pepper_input.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+CLI_SUPPORT_OBJ = $(BUILD)/cifra/cet_runtime.o $(BUILD)/cifra/snp_attestation.o $(BUILD)/cifra/platform_qualification.o $(BUILD)/cifra/memory_encryption.o $(BUILD)/cifra/power_guard.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
+INTEGRITY_OBJ = $(BUILD)/cifra/execution_integrity.o $(BUILD)/cifra/execution_integrity_stamp.o
+$(BUILD)/pepper-input-tests: $(BUILD)/tests/cifra/pepper_input.o $(CLI_SUPPORT_OBJ) $(INTEGRITY_OBJ) $(BUILD)/cifra/curl_loader.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) $(INTEGRITY_LD) $(CURL_LIBS) -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -o $@
+.PHONY: wav-test wav-native-test
+wav-test: $(BUILD)/security-v11-tests
+	$(BUILD)/security-v11-tests wav
+wav-native-test: $(BUILD)/security-v11-tests
+	$(BUILD)/security-v11-tests wav-native
 pepper-input-test: $(BUILD)/pepper-input-tests
 	$(BUILD)/pepper-input-tests
 $(BUILD)/src/argon2_ssse3.o: CFLAGS += -mssse3
@@ -66,8 +75,7 @@ $(BUILD)/librandomx.a: $(RX_OBJ)
 $(BUILD)/librandomx-cifra.a: $(CIFRA_OBJ)
 	rm -f $@
 	$(AR) rcs $@ $^
-CLI_OBJ = $(BUILD)/cifra/cet_runtime.o $(BUILD)/cifra/snp_attestation.o $(BUILD)/cifra/platform_qualification.o $(BUILD)/cifra/memory_encryption.o $(BUILD)/cifra/power_guard.o $(BUILD)/cifra/main.o $(BUILD)/cifra/remote_random.o $(BUILD)/cifra/remote_https.o
-INTEGRITY_OBJ = $(BUILD)/cifra/execution_integrity.o $(BUILD)/cifra/execution_integrity_stamp.o
+CLI_OBJ = $(BUILD)/cifra/main.o $(CLI_SUPPORT_OBJ)
 INTEGRITY_LD = -Wl,--defsym,__rxc_text_start=ADDR\(.text\),--defsym,__rxc_text_end=ADDR\(.text\)+SIZEOF\(.text\),-z,now,-z,relro,-z,shstk
 # The ELF note requests SHSTK; a CET-capable glibc startup must activate
 # it before main. A non-CET static libc would silently ignore the note.
@@ -345,8 +353,8 @@ dma-cipher-guard-test: $(BUILD)/dma-cipher-guard-tests
 	$(BUILD)/dma-cipher-guard-tests
 -include $(BUILD)/tests/cifra/dma_cipher_guard.d
 
-$(BUILD)/gate-dma-tests: $(BUILD)/tests/cifra/gate_dma.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
-	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=randomx_blake2b -Wl,--wrap=rx_direct_mlock -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=rx_secure_alloc -Wl,--wrap=rx_secure_alloc_secret -Wl,--wrap=syscall -Wl,--wrap=getrlimit -Wl,--wrap=rx_direct_getrandom -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_dma_preflight -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv -o $@
+$(BUILD)/gate-dma-tests: $(BUILD)/tests/cifra/gate_dma.o $(BUILD)/tests/cifra/salt_transcript_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a
+	$(CXX) $^ $(LDFLAGS) -lcrypto -Wl,--wrap=randomx_blake2b $(foreach sym,$(SECURITY_FIXTURE_WRAPS),-Wl,--wrap=$(sym)) -o $@
 .PHONY: gate-dma-test
 gate-dma-test: $(BUILD)/gate-dma-tests
 	$(BUILD)/gate-dma-tests

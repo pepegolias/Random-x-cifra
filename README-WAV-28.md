@@ -59,9 +59,11 @@ saída é publicada sem as autenticações externa e interna.
 
 ## Validação e limites
 
-`make -f Makefile.cifra wav-test` executa a regressão nativa. A suíte
-usa amostras e credenciais sintéticas e dublês de plataforma somente no
-binário de teste. Não certifica bloqueio real de memória, DMA, TPM,
+`make -f Makefile.cifra wav-test` executa a regressão de transporte com
+amostras e uma derivação sintéticas. `make -f Makefile.cifra wav-native-test`
+repete a regressão com Argon2id real em um host compatível. Os dublês de
+plataforma existem somente no binário de teste. Isso não certifica
+bloqueio real de memória, DMA, TPM,
 nem constância de tempo. O WAV não resiste a edição/transcodificação e
 preservar o histograma alinhado não é garantia contra outras análises.
 O v2 não abre arquivos Python v1; para esses, use o extrator abaixo
