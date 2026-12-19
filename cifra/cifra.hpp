@@ -27,14 +27,17 @@ constexpr uint32_t MEMORY_KIB = 1048576, PASSES = 4, LANES = 4, ROUNDS = 320;
 constexpr size_t HEADER_SIZE = 2560, IV_ASSIGNMENT_SIZE = 1044, MAX_PLAIN = 64 * 1024 * 1024;
 constexpr size_t MAX_PAYLOAD = MAX_PLAIN + 1024;
 constexpr uint32_t FORMAT_VERSION = 15, PQ_FORMAT_VERSION = 16, GRAPH_FORMAT_VERSION = 17,
-                   WIDE_FORMAT_VERSION = 18;
+                   WIDE_FORMAT_VERSION = 18, AES_EXPANSION_FORMAT_VERSION = 19;
+constexpr bool wide_format(uint32_t version) {
+    return version==WIDE_FORMAT_VERSION||version==AES_EXPANSION_FORMAT_VERSION;
+}
 constexpr size_t WIDE_HEADER_SIZE = HEADER_SIZE + 2 * std::tuple_size<rxsecure::WideNonce>::value;
 constexpr size_t MAX_ENVELOPE = WIDE_HEADER_SIZE + MAX_PAYLOAD + 32;
 constexpr size_t header_size(uint32_t version) {
-    return version==WIDE_FORMAT_VERSION?WIDE_HEADER_SIZE:HEADER_SIZE;
+    return wide_format(version)?WIDE_HEADER_SIZE:HEADER_SIZE;
 }
 constexpr bool graph_format(uint32_t version) {
-    return version==GRAPH_FORMAT_VERSION||version==WIDE_FORMAT_VERSION;
+    return version==GRAPH_FORMAT_VERSION||wide_format(version);
 }
 static_assert(MEMORY_KIB>=65536 && PASSES>=4 && LANES>=1,"Security floor");
 
@@ -66,12 +69,15 @@ class Cipher : public rxsecure::Object {
     mutable rxsecure::Split keys_{ROUNDS*16};
     mutable rxsecure::Split masks_{ROUNDS*1024};
     mutable rxsecure::Split input_mask_{1024};
+    const bool aes_expansion_;
+    const bool aes_subbytes_hw_;
     void check_dma() const;
     std::unique_lock<std::recursive_timed_mutex> lock_dma() const;
     friend Bytes ctr(const Cipher&,const IV&,const Bytes&);
 public:
     // Low-level permutation, not a file-decryption API. Requires post-RandomX M.
-    explicit Cipher(const SecretKey& material);
+    explicit Cipher(const SecretKey& material); // historical low-level behavior
+    Cipher(const SecretKey& material,uint32_t archive_version);
     ~Cipher();
     Block encrypt(Block input) const;
     Block decrypt(Block input) const;
@@ -112,7 +118,7 @@ struct Envelope {
     uint32_t day = 0, group = 0, user = 0, sequence = 0;
     IV iv{};
     Policy policy;
-    rxsecure::WideNonce root_nonce{}, kdk_nonce{}; // public, authenticated; v18 only
+    rxsecure::WideNonce root_nonce{}, kdk_nonce{}; // public, authenticated; v18 and v19
     uint64_t pow_nonce=0;
     Hash gate{};
     Bytes ciphertext;
@@ -125,7 +131,7 @@ Bytes work_block(const Envelope& envelope);
 struct SealNonces {
     rxsecure::WideNonce root, kdk;
 };
-// Callers supply two fresh public RXCIFR18 nonces for each seal. The CLI
+// Callers supply two fresh public nonces for the wide formats for each seal. The CLI
 // requests both from csprng.xyz; the library never requests them itself.
 // A fresh salt/challenge and external IV assignment are also mandatory.
 // API callers must allocate a unique sequence for each assignment; the CLI
