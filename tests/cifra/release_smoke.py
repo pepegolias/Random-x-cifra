@@ -18,7 +18,7 @@ def main():
     help_text = run(binary, "--help")
     if "RXCIFR19" not in version or "cifra v0.19" not in version:
         raise SystemExit("FAIL: incorrect shipping CLI version/format")
-    for label in ("Novos arquivos: RXCIFR19", "ChaCha20 + HMAC-SHA-512/256",
+    for label in ("RandomX-Cifra | cifra v0.19", "Novos arquivos: RXCIFR19", "ChaCha20 + HMAC-SHA-512/256",
                   "RXCIFR15 (AES-256-GCM)"):
         if label not in help_text:
             raise SystemExit(f"FAIL: missing help entry {label}")

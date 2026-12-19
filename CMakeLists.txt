@@ -367,6 +367,7 @@ list(FILTER CIFRA_PUBLIC_HEADERS INCLUDE REGEX "^cifra/")
 set_property(TARGET randomx PROPERTY PUBLIC_HEADER "${RANDOMX_PUBLIC_HEADERS}")
 
 include(GNUInstallDirs)
+include(CTest)
 install(TARGETS randomx
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -454,10 +455,10 @@ if(RANDOMX_CIFRA_BUILD)
   if(BUILD_SHARED_LIBS)
     list(APPEND CIFRA_PRIVATE_SYSCALL_SOURCES src/direct_syscalls.c src/direct_syscall_raw.c)
   endif()
-  add_library(randomx-cifra-lib STATIC cifra/roughtime.cpp cifra/time_guard.cpp cifra/padded_archive.cpp cifra/swap_guard.cpp cifra/salt_health.cpp cifra/pq_transport.cpp cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/cpu_entropy.cpp cifra/signed_seed.cpp
+  set(CIFRA_CORE_SOURCES cifra/roughtime.cpp cifra/time_guard.cpp cifra/padded_archive.cpp cifra/swap_guard.cpp cifra/salt_health.cpp cifra/pq_transport.cpp cifra/hardware_counter.cpp cifra/instance_entropy.cpp cifra/cpu_entropy.cpp cifra/signed_seed.cpp
     cifra/salt.cpp cifra/salt_clock.cpp cifra/aead.cpp cifra/wav_envelope.cpp cifra/session_ratchet.cpp cifra/opaque_volume.cpp cifra/cost_verifier.cpp
-  cifra/cifra.cpp cifra/primitives.cpp cifra/security.cpp cifra/crypto_runtime.cpp
-  ${CIFRA_PRIVATE_SYSCALL_SOURCES})
+  cifra/cifra.cpp cifra/primitives.cpp cifra/security.cpp cifra/crypto_runtime.cpp)
+  add_library(randomx-cifra-lib STATIC ${CIFRA_CORE_SOURCES} ${CIFRA_PRIVATE_SYSCALL_SOURCES})
   set_target_properties(randomx-cifra-lib PROPERTIES OUTPUT_NAME randomx-cifra CXX_STANDARD 11)
   target_include_directories(randomx-cifra-lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cifra ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(randomx-cifra-lib PUBLIC randomx Threads::Threads OpenSSL::Crypto)
@@ -518,22 +519,63 @@ if(RANDOMX_CIFRA_BUILD)
     install(TARGETS randomx-cifra RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()
   add_executable(cifra-test-driver EXCLUDE_FROM_ALL tests/cifra/driver.cpp)
-  # Linker fault injection requires static objects. Private helpers inside a
-  # shared RandomX library intentionally cannot be interposed by this fixture.
-  if(NOT BUILD_SHARED_LIBS)
-    add_executable(cifra-salt-clock-tests EXCLUDE_FROM_ALL tests/cifra/salt_clock.cpp tests/cifra/salt_transcript_fixture.cpp)
-    target_link_libraries(cifra-salt-clock-tests PRIVATE randomx-cifra-lib
-      -Wl,--wrap=rx_direct_clock_gettime -Wl,--wrap=rx_salt_read_entropy -Wl,--wrap=rx_salt_generation_id
-      -Wl,--wrap=rx_salt_signed_seed -Wl,--wrap=rx_salt_cpu_sample -Wl,--wrap=rx_salt_validate_sources -Wl,--wrap=rx_salt_condition_and_check -Wl,--wrap=rx_direct_mlock
-      -Wl,--wrap=rx_direct_mlockall -Wl,--wrap=_ZN5cifra3tpm21next_hardware_counterEv)
-    set_property(TARGET cifra-salt-clock-tests PROPERTY CXX_STANDARD 11)
-  endif()
   target_link_libraries(cifra-test-driver PRIVATE randomx-cifra-lib)
   set_property(TARGET cifra-test-driver PROPERTY CXX_STANDARD 11)
-  add_executable(cifra-dependency-tests EXCLUDE_FROM_ALL tests/cifra/dependency.cpp cifra/primitives.cpp)
-  target_include_directories(cifra-dependency-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/cifra)
-  target_link_libraries(cifra-dependency-tests PRIVATE randomx Threads::Threads)
-  set_property(TARGET cifra-dependency-tests PROPERTY CXX_STANDARD 11)
+  if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME cifra-cli-version
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cifra/release_smoke.py
+              --build $<TARGET_FILE_DIR:randomx-cifra>)
+    set(CIFRA_FIXTURE_CORE randomx-cifra-lib)
+    if(BUILD_SHARED_LIBS)
+      # GNU --wrap cannot interpose a DSO's internal calls. Only the fixture
+      # gets static objects; the installed library and CLI still use the DSO.
+      add_library(cifra-fixture-randomx STATIC EXCLUDE_FROM_ALL ${randomx_sources})
+      set_target_properties(cifra-fixture-randomx PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+      if(TARGET generate-asm)
+        add_dependencies(cifra-fixture-randomx generate-asm)
+      endif()
+      add_library(cifra-fixture-core STATIC EXCLUDE_FROM_ALL ${CIFRA_CORE_SOURCES})
+      set_target_properties(cifra-fixture-core PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+      target_include_directories(cifra-fixture-core PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/cifra ${CMAKE_CURRENT_SOURCE_DIR}/src)
+      target_link_libraries(cifra-fixture-core PUBLIC cifra-fixture-randomx Threads::Threads OpenSSL::Crypto)
+      set(CIFRA_FIXTURE_CORE cifra-fixture-core)
+    endif()
+    add_executable(cifra-dependency-tests tests/cifra/dependency.cpp tests/cifra/dma_watch_success_fixture.cpp)
+    set_property(TARGET cifra-dependency-tests PROPERTY CXX_STANDARD 11)
+    target_link_libraries(cifra-dependency-tests PRIVATE ${CIFRA_FIXTURE_CORE})
+    target_link_options(cifra-dependency-tests PRIVATE
+      LINKER:--wrap=_ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m
+      LINKER:--wrap=rx_direct_mlock LINKER:--wrap=rx_direct_mlockall)
+    add_test(NAME cifra-dependencies COMMAND cifra-dependency-tests)
+    if(NOT BUILD_SHARED_LIBS)
+      add_executable(cifra-salt-clock-tests tests/cifra/salt_clock.cpp tests/cifra/salt_transcript_fixture.cpp)
+      target_link_libraries(cifra-salt-clock-tests PRIVATE randomx-cifra-lib)
+      target_link_options(cifra-salt-clock-tests PRIVATE
+        LINKER:--wrap=rx_direct_clock_gettime LINKER:--wrap=rx_salt_read_entropy
+        LINKER:--wrap=rx_salt_generation_id LINKER:--wrap=rx_salt_signed_seed
+        LINKER:--wrap=rx_salt_cpu_sample LINKER:--wrap=rx_salt_validate_sources
+        LINKER:--wrap=rx_salt_condition_and_check LINKER:--wrap=rx_direct_mlock
+        LINKER:--wrap=rx_direct_mlockall LINKER:--wrap=_ZN5cifra3tpm21next_hardware_counterEv)
+      set_property(TARGET cifra-salt-clock-tests PROPERTY CXX_STANDARD 11)
+      add_test(NAME cifra-salt-clock COMMAND cifra-salt-clock-tests)
+      add_executable(cifra-security-tests tests/cifra/security_v11.cpp
+        tests/cifra/salt_transcript_fixture.cpp tests/cifra/dma_watch_success_fixture.cpp)
+      target_link_libraries(cifra-security-tests PRIVATE randomx-cifra-lib)
+      target_link_options(cifra-security-tests PRIVATE
+        LINKER:--wrap=rx_direct_mlock LINKER:--wrap=rx_direct_mlockall
+        LINKER:--wrap=rx_secure_alloc LINKER:--wrap=rx_secure_alloc_secret
+        LINKER:--wrap=syscall LINKER:--wrap=getrlimit LINKER:--wrap=rx_salt_validate_sources
+        LINKER:--wrap=rx_salt_condition_and_check LINKER:--wrap=rx_salt_generation_id
+        LINKER:--wrap=rx_salt_cpu_sample LINKER:--wrap=rx_salt_read_entropy
+        LINKER:--wrap=rx_direct_clock_gettime LINKER:--wrap=rx_dma_preflight
+        LINKER:--wrap=_ZN5cifra3tpm21next_hardware_counterEv LINKER:--wrap=_ZN7rxargon13physical_cpusEj
+        LINKER:--wrap=_ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m)
+      set_property(TARGET cifra-security-tests PROPERTY CXX_STANDARD 11)
+      add_test(NAME cifra-wav COMMAND cifra-security-tests wav)
+      set_tests_properties(cifra-wav PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
+    endif()
+  endif()
   install(TARGETS randomx-cifra-lib ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
   install(FILES ${CIFRA_PUBLIC_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()
