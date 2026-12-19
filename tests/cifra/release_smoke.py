@@ -16,9 +16,9 @@ def main():
     binary = a.build.resolve() / "randomx-cifra"
     version = run(binary, "--version")
     help_text = run(binary, "--help")
-    if "RXCIFR18" not in version or "cifra v0.18" not in version:
+    if "RXCIFR19" not in version or "cifra v0.19" not in version:
         raise SystemExit("FAIL: incorrect shipping CLI version/format")
-    for label in ("Novos arquivos: RXCIFR18", "ChaCha20 + HMAC-SHA-512/256",
+    for label in ("Novos arquivos: RXCIFR19", "ChaCha20 + HMAC-SHA-512/256",
                   "RXCIFR15 (AES-256-GCM)"):
         if label not in help_text:
             raise SystemExit(f"FAIL: missing help entry {label}")

@@ -2,6 +2,7 @@
 #include "padding_payload.hpp"
 #include "cifra.hpp"
 #include "aead.hpp"
+#include "aes_sbox_expand.hpp"
 #include "blake2/blake2.h"
 #include "salt.hpp"
 #include "argon2id_hash.hpp"
@@ -67,18 +68,6 @@ void argon2id(const uint8_t* key,size_t key_size,const uint8_t* salt,size_t salt
     rxargon::derive(key,key_size,salt,salt_size,out,out_size,memory,passes,lanes);
 }
 
-static uint8_t xtime(uint8_t x) { return uint8_t((x<<1)^((x&128)?0x1b:0)); }
-static uint8_t mul(uint8_t a, uint8_t b) {
-    uint8_t r=0;
-    for(unsigned i=0;i<8;++i){ if(b&1) r^=a; a=xtime(a); b>>=1; }
-    return r;
-}
-static uint8_t sbox(uint8_t x) {
-    uint8_t a=x, r=1;
-    for(unsigned power=254;power;power>>=1){ if(power&1)r=mul(r,a); a=mul(a,a); }
-    auto rot=[](uint8_t v,unsigned n){return uint8_t((v<<n)|(v>>(8-n)));};
-    return uint8_t(r^rot(r,1)^rot(r,2)^rot(r,3)^rot(r,4)^0x63);
-}
 std::unique_lock<std::recursive_timed_mutex> Cipher::lock_dma() const {
     std::unique_lock<std::recursive_timed_mutex> lock(dma_mutex_,std::defer_lock);
     if(lock.try_lock())return lock;
@@ -114,11 +103,14 @@ void Cipher::check_dma() const {
         throw;
     }
 }
-Cipher::Cipher(const SecretKey& material) {
+Cipher::Cipher(const SecretKey& material) : Cipher(material,FORMAT_VERSION) {}
+Cipher::Cipher(const SecretKey& material,uint32_t archive_version)
+    : aes_expansion_(archive_version==AES_EXPANSION_FORMAT_VERSION),
+      aes_subbytes_hw_(aes_expansion_ && round_sbox::hardware_available()) {
     check_dma();
     if(material.size()!=1280)throw std::invalid_argument("DEK deve ter 1280 bytes");
     std::array<uint8_t,256> sb{};
-    for(unsigned j=0;j<256;++j) sb[j]=sbox(uint8_t(j));
+    for(unsigned j=0;j<256;++j) sb[j]=round_sbox::subbyte(uint8_t(j));
     uint8_t rc=1;
     for(uint32_t i=0;i<ROUNDS;++i) {
         if(i%32==0)check_dma();
@@ -127,13 +119,13 @@ Cipher::Cipher(const SecretKey& material) {
         uint32_t first=rx_split_schedule(material.share_a(i*4),material.share_b(i*4),sb.data(),rc,4*i+1);
         for(unsigned k=0;k<4;++k)x[k]=uint8_t(first>>(8*k));
         rxsecure::Guard first_guard(&first,sizeof(first));
-        rc=xtime(rc);keys_.set(i*16,x.data(),4);
+        rc=round_sbox::xtime(rc);keys_.set(i*16,x.data(),4);
         for(uint32_t j=1;j<4;++j) {
             uint32_t n=4*i+j+1;
             rxsecure::Array<uint8_t,4> g{uint8_t(sb[x[1]]^rc^uint8_t(n>>24)),
                 uint8_t(sb[x[2]]^uint8_t(n>>16)),uint8_t(sb[x[3]]^uint8_t(n>>8)),
                 uint8_t(sb[x[0]]^uint8_t(n))};
-            rc=xtime(rc);
+            rc=round_sbox::xtime(rc);
             for(unsigned k=0;k<4;++k) x[k]=j?uint8_t(x[k]^g[k]):g[k];
             keys_.set(i*16+4*j,x.data(),4);
             wipe(g.data(),g.size());
@@ -158,8 +150,10 @@ Cipher::Cipher(const SecretKey& material) {
 }
 Cipher::~Cipher() = default;
 using Half=rxsecure::Array<uint8_t,512>;
-static Half f(const Half& right,const rxsecure::Split& masks,size_t at){
+static Half f(const Half& right,const rxsecure::Split& masks,size_t at,
+              bool aes_expansion,bool aes_subbytes_hw){
     Block x{};std::copy(right.begin(),right.end(),x.begin());
+    if(aes_expansion)round_sbox::fill(right.data(),x.data()+right.size(),aes_subbytes_hw);
     Block r;masks.xor_into(r.data(),x.data(),at,1024);
     Block g=permute1024(r);for(size_t i=0;i<1024;++i)g[i]^=r[i];
     Half out;
@@ -173,7 +167,7 @@ Block Cipher::encrypt(Block input) const {
     std::copy_n(input.begin(),512,l.begin());std::copy_n(input.begin()+512,512,r.begin());
     for(uint32_t i=0;i<ROUNDS;++i){
         if(i%32==0)check_dma();
-        Half next=f(r,masks_,i*1024);
+        Half next=f(r,masks_,i*1024,aes_expansion_,aes_subbytes_hw_);
         for(size_t j=0;j<512;++j)next[j]^=l[j];
         l=r;r=next;wipe(next.data(),next.size());
     }
@@ -187,7 +181,7 @@ Block Cipher::decrypt(Block input) const {
     std::copy_n(input.begin(),512,l.begin());std::copy_n(input.begin()+512,512,r.begin());
     for(uint32_t i=ROUNDS;i-->0;){
         if(i%32==0)check_dma();
-        Half next=f(l,masks_,i*1024);
+        Half next=f(l,masks_,i*1024,aes_expansion_,aes_subbytes_hw_);
         for(size_t j=0;j<512;++j)next[j]^=r[j];
         r=l;l=next;wipe(next.data(),next.size());
     }
@@ -271,7 +265,8 @@ Bytes ctr(const Cipher& cipher,const IV& iv,const Bytes& input){
 
 Bytes Envelope::base() const {
     Bytes out{'R','X','C','I','F','R','1','5'};
-    if(version==WIDE_FORMAT_VERSION)out[7]='8';
+    if(version==AES_EXPANSION_FORMAT_VERSION)out[7]='9';
+    else if(version==WIDE_FORMAT_VERSION)out[7]='8';
     else if(version==GRAPH_FORMAT_VERSION)out[7]='7';
     else if(version==PQ_FORMAT_VERSION)out[7]='6';
     else if(version!=FORMAT_VERSION)throw std::invalid_argument("Versao de arquivo invalida");
@@ -282,7 +277,7 @@ Bytes Envelope::base() const {
     for(uint32_t n:{day,group,user,sequence})put32(out,n);
     append(out,iv);
     append(out,policy.serialize());
-    if(version==WIDE_FORMAT_VERSION){append(out,root_nonce);append(out,kdk_nonce);}
+    if(wide_format(version)){append(out,root_nonce);append(out,kdk_nonce);}
     put64(out,pow_nonce);append(out,gate);
     return out;
 }
@@ -290,7 +285,7 @@ Bytes Envelope::serialize() const {
     Bytes out=base();append(out,ciphertext);append(out,tag);if(version==FORMAT_VERSION)append(out,aead_tag);return out;
 }
 Envelope Envelope::parse(const Bytes& data) {
-    if(data.size()<HEADER_SIZE+32 || !equal(data.data(),reinterpret_cast<const uint8_t*>("RXCIFR1"),7) || (data[7]<'5'||data[7]>'8'))
+    if(data.size()<HEADER_SIZE+32 || !equal(data.data(),reinterpret_cast<const uint8_t*>("RXCIFR1"),7) || (data[7]<'5'||data[7]>'9'))
         throw std::runtime_error("Falha de autenticacao");
     auto p=data.data();
     const uint32_t version=uint32_t(data[7]-'0')+10;
@@ -313,7 +308,7 @@ Envelope Envelope::parse(const Bytes& data) {
     if(!valid_day(e.day)||!e.group||!e.user)throw std::invalid_argument("Falha de autenticacao");
     std::copy_n(p+1368,e.iv.size(),e.iv.begin());
     e.policy=Policy::parse(Bytes(p+2392,p+2520));
-    if(version==WIDE_FORMAT_VERSION){
+    if(wide_format(version)){
         std::copy_n(p+2520,32,e.root_nonce.begin());
         std::copy_n(p+2552,32,e.kdk_nonce.begin());
     }
@@ -365,7 +360,7 @@ static rxsecure::DerivedKeys cipher_keys(const Key& root,const Key& result,const
             ?rxwide::argon_v16(result,salt.data(),salt.size(),context.value.data(),context.value.size())
             :rxwide::argon(result,"RXC/WIDE-KDK/v15",context.value.data(),context.value.size());
         Bytes input(pre.begin(),pre.end());append(input,block);
-        if(version==WIDE_FORMAT_VERSION){
+        if(wide_format(version)){
             Digest64 argon{};
             pq_argon("RXC/KDK/v18",input,salt,argon);
             rxsecure::Split wide_input(pre.size());
@@ -379,7 +374,7 @@ static rxsecure::DerivedKeys cipher_keys(const Key& root,const Key& result,const
             kdk.capture(output.data(),output.size());
         }
     }
-    if(version==WIDE_FORMAT_VERSION)
+    if(wide_format(version))
         return rxsecure::partition_keys_v18(std::move(kdk),e.kdk_nonce,block.data(),block.size());
     return rxsecure::partition_keys(std::move(kdk),block.data(),block.size());
 }
@@ -400,8 +395,8 @@ Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_
     if(access.policy().lanes!=rxargon::topology_lanes())throw std::runtime_error("Politica nao corresponde aos nucleos fisicos disponiveis; assine novo perfil");
     if(e.padded)(void)padding::original_size(plain.data(),plain.size(),MAX_PLAIN);
     else if(plain.size()>MAX_PLAIN)throw std::runtime_error("Limite por arquivo: 64 MiB");
-    e.version=WIDE_FORMAT_VERSION;
-    if(access.policy().lanes<4)throw std::runtime_error("RXCIFR18 requer pelo menos quatro faixas isoladas");
+    e.version=AES_EXPANSION_FORMAT_VERSION;
+    if(access.policy().lanes<4)throw std::runtime_error("RXCIFR19 requer pelo menos quatro faixas isoladas");
     e.plain_size=plain.size();
     e.day=assignment.day;e.group=assignment.group;e.user=assignment.user;e.sequence=sequence;
     e.iv=message_iv(assignment,sequence);
@@ -419,7 +414,7 @@ Envelope seal(Envelope e,const SecretKey& key,const Bytes& plain,Target& secret_
     KeyGuard rx;rx.value=randomx_result(block,root.value,portable);
     KeyGuard target;target.value=target_commitment(rx.value,block,e.salt,e.version);
     auto keys=cipher_keys(root.value,rx.value,target.value,block,e.salt,e);
-    Cipher cipher(keys.dek);keys.dek.clear();
+    Cipher cipher(keys.dek,e.version);keys.dek.clear();
     Bytes inner=ctr(cipher,e.iv,plain);
     e.ciphertext=pq_stream(keys.aead,e.challenge,inner);keys.aead.clear();
     e.tag=pq_tag(keys.mac,aad,Bytes(target.value.begin(),target.value.end()),e.ciphertext);
@@ -445,7 +440,7 @@ bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,B
     rxargon::BoundContext bound(access.pepper(),aad.data(),aad.size(),e.policy.lanes,e.policy.cache_lanes,graph_format(e.version),e.gpu_stream29);
     rxargon::Operation admission;
     const Bytes block=work_block(e);
-    KeyGuard root;root.value=e.version==WIDE_FORMAT_VERSION
+    KeyGuard root;root.value=wide_format(e.version)
         ?initial_state_v18(key,recovered_salt,e.root_nonce):initial_state(key,recovered_salt);
     KeyGuard rx;rx.value=randomx_result(block,root.value,portable);
     KeyGuard commitment;commitment.value=target_commitment(rx.value,block,recovered_salt,e.version);
@@ -460,7 +455,7 @@ bool unlock(const Envelope& e,const SecretKey& key,const Target& secret_target,B
     if(e.version!=FORMAT_VERSION)inner=pq_stream(keys.aead,e.challenge,e.ciphertext);
     else if(!aead_open(keys.aead,e.challenge,aad,e.ciphertext,e.aead_tag,inner))return false;
     keys.aead.clear();
-    Cipher cipher(keys.dek);keys.dek.clear();BytesGuard recovered_guard;
+    Cipher cipher(keys.dek,e.version);keys.dek.clear();BytesGuard recovered_guard;
     recovered_guard.value=ctr(cipher,e.iv,inner);
     if(e.padded){
         size_t original;

@@ -2,6 +2,7 @@
 // separately linked test executable; production never includes these stubs.
 #include "cifra.hpp"
 #include "aead.hpp"
+#include "aes_sbox_expand.hpp"
 #include "salt.hpp"
 #include "instance_entropy.hpp"
 #include "hardware_counter.hpp"
@@ -101,7 +102,7 @@ void gate(){
     check(cifra::verify_pow(e),"PoW and keyed preflight succeed");
     auto bytes=e.serialize();check(bytes.size()==cifra::HEADER_SIZE+48,"canonical empty envelope length");
     auto parsed=cifra::Envelope::parse(bytes);check(parsed.serialize()==bytes,"canonical serialization roundtrip");
-    for(uint32_t version:{cifra::FORMAT_VERSION,cifra::PQ_FORMAT_VERSION,cifra::GRAPH_FORMAT_VERSION,cifra::WIDE_FORMAT_VERSION}){
+    for(uint32_t version:{cifra::FORMAT_VERSION,cifra::PQ_FORMAT_VERSION,cifra::GRAPH_FORMAT_VERSION,cifra::WIDE_FORMAT_VERSION,cifra::AES_EXPANSION_FORMAT_VERSION}){
         auto padded=e;padded.version=version;padded.padded=true;padded.gpu_stream29=true;
         padded.plain_size=1024;padded.ciphertext.resize(1024);
         const auto wire=padded.serialize();const auto read=cifra::Envelope::parse(wire);
@@ -150,6 +151,9 @@ void gate(){
     }
     auto relabeled=wide_wire;relabeled[7]='7';relabeled[8]=17;
     rejects([&](){cifra::Envelope::parse(relabeled);},"v18 cannot be relabeled to v17");
+    auto labeled_v19=wide_wire;labeled_v19[7]='9';labeled_v19[8]=19;
+    auto v19_read=cifra::Envelope::parse(labeled_v19);
+    rejects([&](){cifra::verify_gate(v19_read,access);},"same-layout v18 cannot be relabeled to v19 without invalidating gate");
     auto bad_mac=e;bad_mac.gate[31]^=1;
     rejects([&](){cifra::verify_gate(bad_mac,access);},"valid PoW with wrong header MAC rejected");
     auto next=cifra::sign_policy(2,authority.secret,4);cifra::advance_policy(next);
@@ -195,6 +199,43 @@ void cipher(){
     check(cifra::ctr(cipher,iv,encrypted)==plain,"1024-byte CTR full block and tail roundtrip");
     cifra::Block block;block[1023]=17;auto c=cipher.encrypt(block);auto p=cipher.decrypt(c);
     check(same(p.data(),block.data(),block.size()),"320-round Feistel inverse retained");
+}
+void aes_expansion(){
+    using namespace cifra;
+    // FIPS 197, Table 4. Both backends must preserve each byte index.
+    const char expected[]=
+        "637c777bf26b6fc53001672bfed7ab76ca82c97dfa5947f0add4a2af9ca472c0"
+        "b7fd9326363ff7cc34a5e5f171d8311504c723c31896059a071280e2eb27b275"
+        "09832c1a1b6e5aa0523bd6b329e32f8453d100ed20fcb15b6acbbe394a4c58cf"
+        "d0efaafb434d338545f9027f503c9fa851a3408f929d38f5bcb6da2110fff3d2"
+        "cd0c13ec5f974417c4a77e3d645d197360814fdc222a908846eeb814de5e0bdb"
+        "e0323a0a4906245cc2d3ac629195e479e7c8376d8dd54ea96c56f4ea657aae08"
+        "ba78252e1ca6b4c6e8dd741f4bbd8b8a703eb5664803f60e613557b986c11d9e"
+        "e1f8981169d98e949b1e87e9ce5528df8ca1890dbfe6426841992d0fb054bb16";
+    auto hex=[](char c){return c<='9'?c-'0':c-'a'+10;};
+    std::array<uint8_t,512> in{}, out{};
+    for(size_t i=0;i<in.size();++i)in[i]=uint8_t(i);
+    const auto valid=[&](){
+        for(size_t i=0;i<out.size();++i){
+            const size_t pos=2*in[i];
+            if(out[i]!=uint8_t(16*hex(expected[pos])+hex(expected[pos+1])))return false;
+        }
+        return true;
+    };
+    round_sbox::fill(in.data(),out.data(),false);
+    check(valid(),"v19 arithmetic S-box matches all 256 FIPS values");
+    if(round_sbox::hardware_available()){
+        round_sbox::fill(in.data(),out.data(),true);
+        check(valid(),"v19 AES-NI S-box matches all FIPS values and byte positions");
+    }
+    SecretKey dek(1280);
+    Cipher default_legacy(dek),explicit_v18(dek,WIDE_FORMAT_VERSION),current(dek,AES_EXPANSION_FORMAT_VERSION);
+    Block block{};for(size_t i=0;i<block.size();++i)block[i]=uint8_t(7*i+14);
+    const auto old=explicit_v18.encrypt(block), modern=current.encrypt(block);
+    check(old==default_legacy.encrypt(block),"explicit v18 keeps the historical block profile");
+    check(old!=modern&&current.decrypt(modern)==block,"v19 block profile dispatch and Feistel inverse");
+    IV iv{};Bytes plain(1025,0xa3);
+    check(ctr(current,iv,ctr(current,iv,plain))==plain,"v19 CTR full block and tail roundtrip");
 }
 cifra::Bytes reveal_fixture(const rxsecure::Split& split){
     cifra::Bytes out(split.size()),zero(split.size());
@@ -461,6 +502,7 @@ int main(int argc,char** argv){try{
     if(group=="gate"||group=="all")gate();
     if(group=="budget"||group=="all")budget();
     if(group=="cipher"||group=="all")cipher();
+    if(group=="aes-expansion"||group=="all")aes_expansion();
     if(group=="aead"||group=="all")aead();
     if(group=="wide"||group=="all")wide();
     if(group=="pool")pool();
