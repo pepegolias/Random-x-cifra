@@ -2,6 +2,7 @@
 // separately linked test executable; production never includes these stubs.
 #include "cifra.hpp"
 #include "aead.hpp"
+#include "wav_envelope.hpp"
 #include "aes_sbox_expand.hpp"
 #include "salt.hpp"
 #include "instance_entropy.hpp"
@@ -23,6 +24,7 @@
 #include <thread>
 #include <chrono>
 #include <linux/keyctl.h>
+#include <sched.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -37,7 +39,7 @@ extern "C" int __real_getrlimit(FixtureRlimitResource,struct rlimit*);
 namespace {
 unsigned checks=0;
 int salt_rng_mode=0;unsigned salt_rng_calls=0;
-bool deny_keyring=false,allow_pool=false;
+bool deny_keyring=false,allow_pool=false,wav_fixture_topology=false,wav_fixture_kdf=false;
 std::atomic<unsigned> matrix_allocations{0};
 struct FakeKey {std::string name;std::vector<uint8_t> bytes;unsigned perms=0x003f0000;};
 std::map<long,FakeKey> keys;
@@ -414,6 +416,86 @@ void password_prehash(){
     auto wire=envelope().serialize();wire[7]='3';
     rejects([&](){cifra::Envelope::parse(wire);},"v13 envelope explicitly rejected by v14 parser");
 }
+void wav_suite(bool native){
+    struct RestoreFixture {
+        bool pool=allow_pool, topology=wav_fixture_topology, kdf=wav_fixture_kdf;
+        ~RestoreFixture(){allow_pool=pool;wav_fixture_topology=topology;wav_fixture_kdf=kdf;}
+    } restore;
+    allow_pool=true;wav_fixture_topology=true;wav_fixture_kdf=!native;
+    auto make_cover=[](unsigned channels){
+        constexpr size_t frames=80000;
+        cifra::Bytes pcm(44+2*channels*frames);
+        auto set=[&](size_t pos,uint32_t n,unsigned bytes){
+            for(unsigned j=0;j<bytes;++j)pcm[pos+j]=uint8_t(n>>(8*j));
+        };
+        std::memcpy(pcm.data(),"RIFF",4);set(4,pcm.size()-8,4);
+        std::memcpy(pcm.data()+8,"WAVEfmt ",8);set(16,16,4);
+        set(20,1,2);set(22,channels,2);set(24,44100,4);
+        set(28,44100*channels*2,4);set(32,2*channels,2);set(34,16,2);
+        std::memcpy(pcm.data()+36,"data",4);set(40,pcm.size()-44,4);
+        uint32_t state=28;
+        for(size_t i=0;i<frames;i+=2)for(unsigned ch=0;ch<channels;++ch){
+            state=state*1664525u+1013904223u;
+            const auto sample=(state>>15)&65534u;
+            set(44+(i*channels+ch)*2,sample,2);
+            set(44+((i+1)*channels+ch)*2,sample+1,2);
+        }
+        return pcm;
+    };
+    cifra::Key raw;raw.fill(11);cifra::SecretKey key(1280);key.capture(raw.data(),raw.size());
+    cifra::Target target;target.fill(22);
+    rxsecure::Array<uint8_t,32> pepper_value;pepper_value.fill(33);
+    rxsecure::Split pepper(32);pepper.capture(pepper_value.data(),32);
+    auto fixture=envelope();fixture.version=cifra::AES_EXPANSION_FORMAT_VERSION;
+    auto inner=fixture.serialize();
+    for(unsigned channels:{1u,2u}){
+        const auto cover=make_cover(channels);
+        cifra::wav::require_capacity(cover,inner.size(),{});
+        const auto packed=cifra::wav::pack(cover,inner,key,target,pepper,{});
+        check(packed!=cover&&packed.size()==cover.size(),"WAV preserves its length");
+        check(std::equal(cover.begin(),cover.begin()+512,packed.begin()),
+              "WAV header and its full first block are preserved");
+        bool stable=true;
+        for(size_t at=0;at<cover.size();at+=512){
+            std::array<int,256> counter{};
+            for(size_t j=at;j<std::min(at+512,cover.size());++j){
+                ++counter[cover[j]];--counter[packed[j]];
+            }
+            stable&=std::all_of(counter.begin(),counter.end(),[](int x){return x==0;});
+        }
+        check(stable,"WAV histogram preserved exactly in all aligned blocks");
+        const auto recovered=cifra::wav::unpack(packed,key,target,pepper,{});
+        check(recovered==inner&&cifra::Envelope::parse(recovered).serialize()==inner,
+              "exact RXCIFR19 bytes recover and parse");
+        if(channels==1){
+            auto damaged=packed;
+            for(size_t pos=512;pos<damaged.size();pos+=2)damaged[pos]^=1;
+            rejects([&](){cifra::wav::unpack(damaged,key,target,pepper,{});},
+                    "edited carrier is rejected even with unchanged normalized PCM");
+            target[0]^=1;
+            rejects([&](){cifra::wav::unpack(packed,key,target,pepper,{});},
+                    "wrong target is rejected");
+            target[0]^=1;
+            raw[0]^=1;key.capture(raw.data(),raw.size());
+            rejects([&](){cifra::wav::unpack(packed,key,target,pepper,{});},
+                    "wrong principal key is rejected");
+            raw[0]^=1;key.capture(raw.data(),raw.size());
+            pepper_value[0]^=1;pepper.capture(pepper_value.data(),32);
+            rejects([&](){cifra::wav::unpack(packed,key,target,pepper,{});},
+                    "wrong pepper is rejected");
+            pepper_value[0]^=1;pepper.capture(pepper_value.data(),32);
+        }
+    }
+    auto silent=make_cover(1);std::fill(silent.begin()+44,silent.end(),0);
+    rejects([&](){cifra::wav::require_capacity(silent,inner.size(),{});},
+            "insufficient WAV capacity fails before key derivation");
+    auto malformed=make_cover(2);malformed[20]=3;
+    rejects([&](){cifra::wav::require_capacity(malformed,inner.size(),{});},
+            "non-PCM WAV fails before key derivation");
+    rejects([&](){cifra::wav::require_capacity(make_cover(1),inner.size(),[]{
+        throw std::runtime_error("fixture interrupted");
+    });},"WAV work honors cancellation checkpoints");
+}
 void pool(){
     allow_pool=true;std::atomic<bool> holding{false};std::atomic<unsigned> in{0},peak{0};
     auto run=[&](bool first){
@@ -431,7 +513,41 @@ void pool(){
     check(matrix_allocations==2,"one pool allocation per admitted operation, not per KDF");
 }
 }
+// Linker-only: the WAV fixture needs one allowed logical CPU. Production
+// and all other suites still require real physical-topology discovery.
+extern "C" std::vector<int> __real__ZN7rxargon13physical_cpusEj(unsigned);
+extern "C" std::vector<int> __wrap__ZN7rxargon13physical_cpusEj(unsigned lanes){
+    if(!wav_fixture_topology||lanes!=1)return __real__ZN7rxargon13physical_cpusEj(lanes);
+    cpu_set_t allowed;CPU_ZERO(&allowed);
+    if(sched_getaffinity(0,sizeof(allowed),&allowed)==0)
+        for(int i=0;i<CPU_SETSIZE;++i)if(CPU_ISSET(i,&allowed))return {i};
+    throw std::runtime_error("fixture has no allowed CPU");
+}
+// The portable WAV transport tests use synthetic inputs and a deterministic
+// test KDF. The native group and all other fixtures call the real derivation.
+extern "C" void __real__ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m(
+    const uint8_t*,size_t,const uint8_t*,size_t,uint8_t*,size_t,
+    uint32_t,uint32_t,uint32_t,const uint8_t*,size_t,const rxsecure::Split*,const uint8_t*,size_t);
+extern "C" void __wrap__ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m(
+    const uint8_t* key,size_t n,const uint8_t* salt,size_t sn,uint8_t* out,size_t on,
+    uint32_t m,uint32_t t,uint32_t lanes,const uint8_t* secret,size_t secret_n,
+    const rxsecure::Split* pepper,const uint8_t* ad,size_t ad_n){
+    if(!wav_fixture_kdf){
+        __real__ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES1_m(
+            key,n,salt,sn,out,on,m,t,lanes,secret,secret_n,pepper,ad,ad_n);
+        return;
+    }
+    if(!pepper || n!=64 || sn!=32 || on!=64 || secret_n!=0)
+        throw std::runtime_error("unexpected WAV fixture derivation");
+    cifra::Bytes transcript(key,key+n);
+    transcript.insert(transcript.end(),salt,salt+sn);
+    transcript.insert(transcript.end(),ad,ad+ad_n);
+    auto value=rxsecure::hmac_blake2b(*pepper,transcript.data(),transcript.size());
+    std::copy_n(value.data(),on,out);
+}
 extern "C" ssize_t __real_rx_direct_getrandom(void*,size_t,unsigned);
+// Fixed public clocks isolate existing salt-field comparisons. Fault handling
+// and real clock reads are covered separately by salt_clock.cpp.
 // Fixed public clocks isolate existing salt-field comparisons. Fault handling
 // and real clock reads are covered separately by salt_clock.cpp.
 extern "C" int __wrap_rx_direct_clock_gettime(clockid_t clock,struct timespec* result){
@@ -505,6 +621,7 @@ int main(int argc,char** argv){try{
     if(group=="aes-expansion"||group=="all")aes_expansion();
     if(group=="aead"||group=="all")aead();
     if(group=="wide"||group=="all")wide();
+    if(group=="wav"||group=="all"||group=="wav-native")wav_suite(group=="wav-native");
     if(group=="pool")pool();
     if(!checks)throw std::invalid_argument("Grupo desconhecido ou sem verificacoes: "+group);
     std::cout<<"PASS: "<<checks<<" checks; synthetic fixtures, not real HSM/keyring/page-lock certification\n";return 0;

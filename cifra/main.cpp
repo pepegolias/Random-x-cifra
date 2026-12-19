@@ -213,7 +213,8 @@ rxsecure::Array<uint8_t,32> read_pepper_pipe(const std::string& value,const Chec
     if(stopped||trailing!=0){throw std::runtime_error("Pepper deve conter exatamente 32 bytes e EOF");}
     return pepper;
 }
-void help(){std::cout<<R"(RandomX-Cifra | cifra v0.17 | Linux x86-64
+constexpr char CLI_VERSION[]="v0.19";
+void help(){std::cout<<"RandomX-Cifra | cifra "<<CLI_VERSION<<R"( | Linux x86-64
 Novos arquivos: RXCIFR19 (CTR-FF8192 + ChaCha20 + HMAC-SHA-512/256).
 Leitura: RXCIFR15 (AES-256-GCM), RXCIFR16, RXCIFR17 e RXCIFR18 (legados).
 
@@ -317,7 +318,7 @@ static int run_main(int argc,char** argv){
     try{
         if(argc<2||std::string(argv[1])=="--help"||std::string(argv[1])=="help"){help();return 0;}
         std::string command=argv[1];
-        if(command=="--version"){std::cout<<"RandomX-Cifra sem R3 (base reconciliada) / cifra v0.19 / RXCIFR19 (le RXCIFR15/16/17/18) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
+        if(command=="--version"){std::cout<<"RandomX-Cifra sem R3 (base reconciliada) / cifra "<<CLI_VERSION<<" / RXCIFR19 (le RXCIFR15/16/17/18) / pepper e memoria protegida obrigatorios\n"<<(rx_argon2id_masked_enabled()?"Argon2id: mascaramento nativo experimental":"Argon2id: sem mascaramento nativo")<<'\n';return 0;}
         if(command=="--roughtime-check"){
             if(argc!=2)throw std::invalid_argument("--roughtime-check nao recebe argumentos");
             cifra::crypto::require();
@@ -736,7 +737,7 @@ static int run_main(int argc,char** argv){
             }
             if(command=="info"){
                 const auto e=cifra::Envelope::parse(read_file(args.get("--in"),cifra::MAX_ENVELOPE));
-                std::cout<<"Formato: RXCIFR"<<e.version<<"\nCifra: "<<(e.version==cifra::AES_EXPANSION_FORMAT_VERSION?"v0.19":e.version==cifra::WIDE_FORMAT_VERSION?"v0.18":"legada")<<", estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; "<<(e.version!=cifra::FORMAT_VERSION?"ChaCha20 + HMAC-SHA512/256 externo":"AES-256-GCM externo")<<"\nEpoca declarada: "<<e.policy.epoch<<(e.padded?"\nBytes com padding: ":"\nBytes originais: ")<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
+                std::cout<<"Formato: RXCIFR"<<e.version<<"\nCifra: "<<(e.version==cifra::AES_EXPANSION_FORMAT_VERSION?CLI_VERSION:e.version==cifra::WIDE_FORMAT_VERSION?"v0.18":"legada")<<", estado 1280 bytes, 320 rodadas Feistel\nBlocos/IV: 1024 bytes\nArgon2id: 1048576 KiB, t=4, p="<<e.policy.lanes<<", cache p="<<e.policy.cache_lanes<<", secret=pepper, AD=cabecalho; "<<(e.version!=cifra::FORMAT_VERSION?"ChaCha20 + HMAC-SHA512/256 externo":"AES-256-GCM externo")<<"\nEpoca declarada: "<<e.policy.epoch<<(e.padded?"\nBytes com padding: ":"\nBytes originais: ")<<e.plain_size<<"\nMetadados ainda nao autenticados.\n";return 0;
             }
             if(stopped)return 130;
             cifra::Access access;SecretBytes plain;
