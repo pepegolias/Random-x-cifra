@@ -129,9 +129,9 @@ SECURITY_WRAPS = rx_direct_getrandom explicit_bzero __explicit_bzero_chk rx_dire
 $(BUILD)/cifra-hardening-tests: $(BUILD)/tests/cifra/hardening.o $(BUILD)/librandomx.a
 	$(CXX) $^ $(LDFLAGS) $(foreach symbol,$(SECURITY_WRAPS),-Wl,--wrap=$(symbol)) -o $@
 	chmod 0755 $@
-hardening-test: all $(BUILD)/cifra-hardening-tests
+hardening-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/cifra-test-driver
 	python3 tests/cifra/hardening.py --tester $(BUILD)/cifra-hardening-tests --binary $(BUILD)/randomx-cifra --driver $(BUILD)/cifra-test-driver --report $(BUILD)/hardening.json
-partition-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/offline-runner
+partition-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/cifra-test-driver $(BUILD)/offline-runner
 	$(BUILD)/offline-runner python3 tests/cifra/partition.py --build $(BUILD)
 # Component coverage without network; the production writer always fetches padding.
 offline-test: aes-expansion-test wide-kdf-test pq-v16-test channel-formats-test channel-padding-test dependency-test selector-test
