@@ -1,0 +1,84 @@
+name: Publish separate archival RandomX-Cifra releases
+on:
+  push:
+    branches: [maintenance/publish-randomx-archives-individually]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Publish each exact historical source archive separately
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'pepegolias/Teste'
+          mkdir -p "$RUNNER_TEMP/randomx-individual"
+          cd "$RUNNER_TEMP/randomx-individual"
+          git clone --bare https://github.com/pedrotavaresbj42-gif/Random-x-cifra.git source.git
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess, time, urllib.error, urllib.parse, urllib.request
+          original=["rxcifr15","rxcifr17","rxcifr18","rxcifr19","snapshot-0a24edc3068e","snapshot-0b96f881b9aa","snapshot-0b9aaa5389aa","snapshot-50002d717481","snapshot-65f8b5381f52","snapshot-682a07a9efa8","snapshot-7ab9b5aac763","snapshot-8056484a3950","snapshot-83443463be4a","snapshot-9ac831c22987","snapshot-a2a86aa9b6c9","snapshot-a6614c8f0741","snapshot-d0bc31768ac7","snapshot-d5891d15cf5f","snapshot-f441e92e724b","snapshot-f81815827fe3"]
+          expected_main='4ef2c93b5d6a7b5f0e77bbfd2b4cabd3d0038870'
+          api='https://api.github.com/repos/pepegolias/Teste'
+          src='https://github.com/pedrotavaresbj42-gif/Random-x-cifra'
+          assert len(original)==20 and len(set(original))==20
+          def req(url,data=None,typ='application/json',method=None):
+              if url.startswith('/'):url=api+url
+              assert url.startswith(api+'/') or url.startswith('https://uploads.github.com/repos/pepegolias/Teste/')
+              hdr={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','User-Agent':'randomx-individual-archives','Content-Type':typ}
+              if isinstance(data,dict): data=json.dumps(data).encode()
+              request=urllib.request.Request(url,headers=hdr,data=data,method=method)
+              try:
+                  with urllib.request.urlopen(request,timeout=60) as response: result=json.load(response)
+              except urllib.error.HTTPError as e:
+                  print(f'Request to {urllib.parse.urlsplit(url).path} failed: HTTP {e.code}',flush=True)
+                  raise
+              if data is not None: time.sleep(1.25)
+              return result
+          assert req('/branches/main')['commit']['sha']==expected_main
+          existing={x['tag_name']:x for x in req('/releases?per_page=100')}
+          for tag in original:
+              assert re.fullmatch(r'(rxcifr(15|17|18|19)|snapshot-[0-9a-f]{12})',tag)
+              source_commit=subprocess.check_output(['git','--git-dir=source.git','rev-parse','refs/tags/'+tag+'^{commit}'],text=True).strip()
+              if tag.startswith('snapshot-'): assert source_commit.startswith(tag.split('-')[1])
+              name=tag+'.tar.gz'
+              archive=pathlib.Path(name)
+              with archive.open('wb') as f:
+                  subprocess.run(['git','--git-dir=source.git','archive','--format=tar.gz','--prefix='+tag+'/',source_commit],stdout=f,check=True)
+              contents=archive.read_bytes()
+              digest=hashlib.sha256(contents).hexdigest()
+              reltag='arquivo-'+tag
+              marker=f'<!-- randomx-archive:{tag}:{source_commit} -->'
+              body=f"{marker}\nCópia de arquivo da [release original {tag}]({src}/releases/tag/{tag}). Commit original: `{source_commit}`.\n\nBaixe **{name}** no anexo; esse arquivo contém o código histórico. Os downloads automáticos ‘Source code’ do GitHub correspondem ao commit de migração do Teste, não à versão original.\n\nSHA-256 do anexo: `{digest}`."
+              release=existing.get(reltag)
+              if release: assert marker in (release.get('body') or '') and digest in (release.get('body') or '')
+              else: release=req('/releases',{'tag_name':reltag,'target_commitish':expected_main,'name':f'Arquivo histórico: RandomX-Cifra {tag}','body':body,'draft':True,'prerelease':True,'make_latest':'false'})
+              assets=req(f"/releases/{release['id']}/assets")
+              match=[a for a in assets if a['name']==name]
+              if match:
+                  assert len(match)==1
+                  got=match[0]
+              else:
+                  assert release['draft'], 'Do not alter an unexpected published archive'
+                  got=req(release['upload_url'].split('{',1)[0]+'?name='+urllib.parse.quote(name),contents,'application/gzip')
+              assert got['size']==len(contents)
+              assert not got.get('digest') or got['digest']=='sha256:'+digest
+              if release['draft']: release=req(f"/releases/{release['id']}",{'draft':False,'prerelease':True,'make_latest':'false'},method='PATCH')
+              assert not release['draft'] and release['tag_name']==reltag
+              print('VERIFIED_ARCHIVAL_RELEASE='+release['html_url'],flush=True)
+          final=req('/releases?per_page=100')
+          verified={x['tag_name'] for x in final if not x['draft']} & {'arquivo-'+x for x in original}
+          assert len(verified)==20
+          print('VERIFIED_SEPARATE_ARCHIVES='+str(len(verified)),flush=True)
+          PY
+          cd source.git
+          git remote add destination https://github.com/pepegolias/Teste.git
+          auth="$(printf '%s' "x-access-token:$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+          unset auth GH_TOKEN
+          git push destination ":refs/heads/maintenance/publish-randomx-archives-individually"
