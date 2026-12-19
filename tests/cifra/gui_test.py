@@ -19,7 +19,8 @@ class Dispatch(unittest.TestCase):
         self.inputs = {}
         for name in ("in", "key", "target", "iv-user", "cover-wav", "salt", "block",
                      "central-iv", "authority-key", "policy", "previous", "recovery", "public",
-                     "seed", "first", "first-key", "second", "second-key", "shareA", "shareB"):
+                     "seed", "first", "first-key", "second", "second-key", "shareA", "shareB",
+                     "authority-public", "pcr-profile", "bundle"):
             f = self.root / (name + " ; espaço")
             f.touch()
             self.inputs[name] = str(f)
@@ -30,7 +31,7 @@ class Dispatch(unittest.TestCase):
     def complete(self, task):
         v = {}
         preset = {"day": "2026-12-19", "threshold": "2", "shares": "3",
-                  "passes": "4", "slot-capacity": "4096"}
+                  "passes": "4", "slot-capacity": "4096", "parent":"0x81000001"}
         for flag, _, kind, _ in APP["FORMS"][task]:
             if flag in APP["OPTIONAL"].get(task, ()):
                 continue
@@ -55,7 +56,8 @@ class Dispatch(unittest.TestCase):
             with self.subTest(task=task):
                 values = self.complete(task)
                 cmd = self.invoke(task, values)
-                self.assertEqual(cmd[:2], [str(self.binary), task])
+                backend=self.binary.with_name("randomx-cifra-tpm") if task=="pepper-tpm" else self.binary
+                self.assertEqual(cmd[:2], [str(backend), "security-init" if task.startswith("pepper-") else task])
                 self.assertEqual(cmd[2::2], ["--"+f for f, *_ in fields if f in values])
                 with self.assertRaises(ValueError):
                     self.invoke(task, dict(values, unexpected="do not send"))
@@ -93,7 +95,38 @@ class Dispatch(unittest.TestCase):
         Path(v["out-prefix"]+".2.rxshare").touch()
         with self.assertRaises(ValueError):
             self.invoke("key-split",v)
-        self.assertEqual(set(APP["CONFIRM"]), {"iv-journal-migrate", "policy-advance", "salt-enroll-counter"})
+        self.assertEqual(set(APP["CONFIRM"]), {"iv-journal-migrate", "policy-advance", "salt-enroll-counter", "pepper-direct", "pepper-tpm"})
+
+    def test_direct_provisioning_handoff_does_not_echo_secret(self):
+        prompt=self.root/"pinentry-fixture"
+        prompt.write_text("#!/usr/bin/env python3\nimport sys\n"
+                          "assert 'GETPIN' in sys.stdin.read()\n"
+                          "print('OK\\nD ' + 'ab'*32 + '\\nOK')\n")
+        prompt.chmod(0o700)
+        self.binary.write_text("#!/usr/bin/env python3\nimport os, sys\n"
+                               "assert sys.argv[1]=='security-init' and '--pepper-pinentry-fd' in sys.argv\n"
+                               "fd=int(sys.argv[sys.argv.index('--pepper-pinentry-fd')+1])\n"
+                               "data=os.fdopen(fd,'rb').read()\n"
+                               "assert data==b'OK\\nD '+b'ab'*32+b'\\nOK\\n'\n"
+                               "assert 'ab'*32 not in ' '.join(sys.argv)\n"
+                               "print('verified private descriptor')\n")
+        self.binary.chmod(0o700)
+        starter=APP["start_child"]
+        with patch.dict(starter.__globals__, {"pinentry_program":lambda:prompt}):
+            child,helper=starter(self.binary,"pepper-direct",self.invoke("pepper-direct",self.complete("pepper-direct")))
+        output,_=child.communicate(timeout=10)
+        self.assertEqual(child.returncode,0,output)
+        self.assertEqual(helper.wait(timeout=10),0)
+        self.assertEqual(output,"verified private descriptor\n")
+        self.assertTrue(helper.stdout.closed)
+
+    def test_tpm_provisioning_carries_only_bundle_and_policy_paths(self):
+        argv=self.invoke("pepper-tpm", self.complete("pepper-tpm"))
+        self.assertEqual(Path(argv[0]).name,"randomx-cifra-tpm")
+        self.assertIn("--bundle",argv)
+        self.assertNotIn("--pepper-fd",argv)
+        with self.assertRaises(ValueError):
+            self.invoke("pepper-tpm",{**self.complete("pepper-tpm"),"parent":"not-tpm"})
 
     def test_package_and_checkout_binary_resolution(self):
         for name in ("bin", "tools"):
