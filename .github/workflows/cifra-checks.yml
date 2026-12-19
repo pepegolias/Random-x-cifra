@@ -17,7 +17,7 @@ jobs:
       - name: Install build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential cmake git ca-certificates pkg-config libargon2-1 libssl-dev libcurl4-openssl-dev python3 python3-cryptography
+          apt-get install -y --no-install-recommends build-essential cmake git ca-certificates pkg-config libargon2-1 libssl-dev libcurl4-openssl-dev python3 python3-cryptography python3-tk xvfb xauth
           openssl version
       - name: Fetch exact source revision
         shell: bash
@@ -48,6 +48,8 @@ jobs:
         run: make -f Makefile.cifra -j2 release-smoke-test entropy-test dependency-test selector-test wide-kdf-test
       - name: Run native regression and CLI guard fixtures
         run: make -f Makefile.cifra -j2 test gate-dma-test trap-guard-test
+      - name: Open and navigate the desktop interface
+        run: make -f Makefile.cifra gui-ui-test
       - name: Check CMake builds
         run: |
           cmake -S . -B build-static -DBUILD_SHARED_LIBS=OFF
