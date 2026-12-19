@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Envelope KMS e cofre S3 para contêineres da cifra, sem acessar a chave principal."""
+import argparse
+import ctypes
+import fcntl
+import os
+import re
+import secrets
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+MAGIC = b"RXACCESS1"
+HEADER = struct.Struct(">9s32s12sH")
+MAX_INNER = 128 * 1024 ** 2
+MAX_WRAPPED_KEY = 6144
+MAX_BLOB = HEADER.size + MAX_WRAPPED_KEY + MAX_INNER + 16
+ABE_MAGIC = b"RXABEG1"
+ABE_HEADER = struct.Struct(">7s12sI")
+MAX_ABE_KEY = 256 * 1024
+MAX_OBJECT = ABE_HEADER.size + MAX_ABE_KEY + MAX_BLOB + 16
+KMS_ARN = re.compile(r"arn:aws(?:-[a-z]+)*:kms:([a-z0-9-]+):[0-9]{12}:key/[a-zA-Z0-9-]+")
+TOKEN = re.compile(r"rxt1_[0-9a-f]{64}")
+S3_ORIGIN = re.compile(r"([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])")
+CONTEXT = "RandomX-Cifra/RXACCESS1"
+
+
+class Refused(Exception):
+    pass
+
+
+def bounded_file(path, limit):
+    # NONBLOCK impede que um FIFO bloqueie antes da verificação de tipo.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise Refused("Entrada não é arquivo regular ou excede o limite.")
+        data = f.read(limit + 1)
+        if len(data) > limit:
+            raise Refused("Entrada excede o limite.")
+        return data
+
+
+def publish(path, data):
+    dest = Path(path)
+    if os.path.lexists(dest):
+        raise Refused("Arquivo de saída já existe.")
+    fd, tmp = tempfile.mkstemp(prefix=".rxaccess-", dir=dest.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        # Não substitui destinos existentes, inclusive em corridas.
+        os.link(tmp, dest)
+        dfd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    finally:
+        os.unlink(tmp)
+
+
+def inner_format(data):
+    if not (data.startswith((b"RXCIFR15", b"RXCIFR16", b"RXCIFR17", b"RXCIFR18", b"RXCIFR19")) or
+            (data[:4] == b"RIFF" and data[8:12] == b"WAVE")):
+        raise Refused("Esperado um contêiner RXCIFR15/16/17/18/19 ou WAV. Não passe o texto claro.")
+
+
+def parse(blob):
+    if not HEADER.size + 17 <= len(blob) <= MAX_BLOB:
+        raise Refused("Envelope inválido.")
+    magic, object_id, nonce, keylen = HEADER.unpack_from(blob)
+    end = HEADER.size + keylen
+    if (magic != MAGIC or not 1 <= keylen <= MAX_WRAPPED_KEY or
+            not 17 <= len(blob) - end <= MAX_INNER + 16):
+        raise Refused("Envelope inválido.")
+    return object_id, nonce, blob[HEADER.size:end], blob[:end], blob[end:]
+
+
+def service(name, region):
+    # Impede overrides de endpoint por variáveis ou arquivos de config da AWS.
+    import boto3
+    from botocore.config import Config
+    return boto3.client(name, region_name=region,
+                        config=Config(ignore_configured_endpoint_urls=True,
+                                      connect_timeout=10, read_timeout=60))
+
+
+class Nitro:
+    def __init__(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        # Use a cópia da biblioteca incluída na imagem medida do enclave.
+        lib = ctypes.CDLL("/usr/lib/libnsm.so")
+        lib.nsm_lib_init.argtypes = []
+        lib.nsm_lib_init.restype = ctypes.c_int32
+        lib.nsm_lib_exit.argtypes = [ctypes.c_int32]
+        lib.nsm_lib_exit.restype = None
+        nsm = lib.nsm_get_attestation_doc
+        nsm.argtypes = [ctypes.c_int32, ctypes.c_char_p, ctypes.c_uint32,
+                        ctypes.c_char_p, ctypes.c_uint32,
+                        ctypes.c_char_p, ctypes.c_uint32,
+                        ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        nsm.restype = ctypes.c_int
+        # Separa a chave efêmera da sessão da chave principal do operador.
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public = self.key.public_key().public_bytes(serialization.Encoding.DER,
+                                                   serialization.PublicFormat.SubjectPublicKeyInfo)
+        doc = ctypes.create_string_buffer(16384)
+        size = ctypes.c_uint32(len(doc))
+        fd = lib.nsm_lib_init()
+        if fd < 0:
+            raise Refused("Nitro Secure Module indisponível; operação sem atestação recusada.")
+        try:
+            status = nsm(fd, None, 0, None, 0, public, len(public), doc, ctypes.byref(size))
+            if status != 0 or not 0 < size.value <= len(doc):
+                raise Refused("Nitro não emitiu documento de atestação utilizável.")
+            self.document = doc.raw[:size.value]
+        finally:
+            lib.nsm_lib_exit(fd)
+
+    def decrypt(self, protected):
+        from cryptography.hazmat.primitives import serialization
+
+        fd = os.memfd_create("rxaccess-recipient", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(os.dup(fd), "wb") as pem:
+                pem.write(self.key.private_bytes(serialization.Encoding.PEM,
+                                                 serialization.PrivateFormat.PKCS8,
+                                                 serialization.NoEncryption()))
+            os.lseek(fd, 0, os.SEEK_SET)
+            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW
+                        | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+            return subprocess.run(
+                ["/usr/bin/openssl", "cms", "-decrypt", "-inform", "DER",
+                 "-inkey", "/proc/self/fd/" + str(fd), "-passin", "pass:"],
+                input=protected, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                pass_fds=(fd,), timeout=15, check=True).stdout
+        finally:
+            os.close(fd)
+
+
+class Kms:
+    def __init__(self, args):
+        match = KMS_ARN.fullmatch(args.kms_key)
+        if not match:
+            raise Refused("Use o ARN completo de uma chave KMS, não um alias.")
+        self.arn = args.kms_key
+        self.client = service("kms", match.group(1))
+        self.nitro = Nitro() if args.nitro else None
+        self.recipient = {"Recipient": {
+            "KeyEncryptionAlgorithm": "RSAES_OAEP_SHA_256",
+            "AttestationDocument": self.nitro.document,
+        }} if self.nitro is not None else {}
+
+    def args(self, object_id):
+        return dict(KeyId=self.arn, EncryptionContext={
+            "protocol": CONTEXT, "object": object_id.hex()
+        }, **self.recipient)
+
+    def obtain(self, result):
+        if result.get("KeyId") != self.arn:
+            raise Refused("KMS respondeu com uma chave diferente.")
+        if self.recipient:
+            protected = result.get("CiphertextForRecipient")
+            if not protected or result.get("Plaintext"):
+                raise Refused("KMS não retornou uma chave exclusivamente para o destinatário atestado.")
+            key = self.nitro.decrypt(protected)
+        else:
+            key = result.get("Plaintext")
+        if not isinstance(key, bytes) or len(key) != 32:
+            raise Refused("KMS não retornou uma DEK AES-256 válida.")
+        return key
+
+    def wrap(self, data, object_id=None):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        inner_format(data)
+        object_id = secrets.token_bytes(32) if object_id is None else object_id
+        nonce = secrets.token_bytes(12)
+        result = self.client.generate_data_key(KeySpec="AES_256", **self.args(object_id))
+        edek = result["CiphertextBlob"]
+        if not 1 <= len(edek) <= MAX_WRAPPED_KEY:
+            raise Refused("DEK encapsulada com tamanho inválido.")
+        aad = HEADER.pack(MAGIC, object_id, nonce, len(edek)) + edek
+        return aad + AESGCM(self.obtain(result)).encrypt(nonce, data, aad)
+
+    def unwrap(self, blob, expected_id=None):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        object_id, nonce, edek, aad, ciphertext = parse(blob)
+        if expected_id is not None and object_id != expected_id:
+            raise Refused("O envelope não corresponde ao token.")
+        result = self.client.decrypt(CiphertextBlob=edek,
+                                     EncryptionAlgorithm="SYMMETRIC_DEFAULT", **self.args(object_id))
+        data = AESGCM(self.obtain(result)).decrypt(nonce, ciphertext, aad)
+        inner_format(data)
+        return data
+
+
+class Abe:
+    """Portão independente: só envolve o envelope KMS; nunca o substitui."""
+    def __init__(self, args):
+        self.policy = getattr(args, "abe_policy", None)
+        self.public = args.abe_public
+        self.private = getattr(args, "abe_private", None)
+        if bool(self.public) != bool(self.policy or self.private):
+            raise Refused("Informe --abe-public junto com a política ou a chave ABE do usuário.")
+        if self.policy and (len(self.policy.encode("utf-8")) > 2048 or
+                            any(ord(char) < 32 for char in self.policy)):
+            raise Refused("Política ABE extensa demais ou com caracteres de controle.")
+
+    def run(self, encrypted, key_data):
+        # Usa a interface CP documentada. Os intermediários ficam em tmpfs,
+        # num diretório 0700, e a saída é criada com umask 077.
+        with tempfile.TemporaryDirectory(prefix="rxabe-", dir="/dev/shm") as name:
+            root = Path(name)
+            (root / "mpk.cpabe").write_bytes(bounded_file(self.public, MAX_ABE_KEY))
+            if encrypted:
+                (root / "factor.cpabe").write_bytes(key_data)
+                command = ["/usr/local/bin/oabe_dec", "-s", "CP", "-k", "reader.key",
+                           "-i", "factor.cpabe", "-o", "factor"]
+                (root / "reader.key").write_bytes(bounded_file(self.private, MAX_ABE_KEY))
+                output, max_size = "factor", 32
+            else:
+                (root / "factor").write_bytes(key_data)
+                command = ["/usr/local/bin/oabe_enc", "-s", "CP", "-e", self.policy,
+                           "-i", "factor", "-o", "factor.cpabe"]
+                output, max_size = "factor.cpabe", MAX_ABE_KEY
+            subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=30, check=True, umask=0o077)
+            return bounded_file(root / output, max_size)
+
+    def wrap(self, inner):
+        if self.policy is None:
+            return inner
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        key, nonce = secrets.token_bytes(32), secrets.token_bytes(12)
+        protected = self.run(False, key)
+        if not protected:
+            raise Refused("OpenABE não produziu o fator encapsulado.")
+        aad = ABE_HEADER.pack(ABE_MAGIC, nonce, len(protected)) + protected
+        return aad + AESGCM(key).encrypt(nonce, inner, aad)
+
+    def unwrap(self, blob):
+        if not blob.startswith(ABE_MAGIC):
+            if self.private is not None:
+                raise Refused("Esperado um envelope CP-ABE.")
+            return blob
+        if self.private is None:
+            raise Refused("Este envelope exige a chave de atributos CP-ABE.")
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        if not ABE_HEADER.size + 17 <= len(blob) <= MAX_OBJECT:
+            raise Refused("Envelope CP-ABE inválido.")
+        _, nonce, wrapped_len = ABE_HEADER.unpack_from(blob)
+        end = ABE_HEADER.size + wrapped_len
+        if not 1 <= wrapped_len <= MAX_ABE_KEY or not 17 <= len(blob) - end <= MAX_BLOB + 16:
+            raise Refused("Envelope CP-ABE inválido.")
+        key = self.run(True, blob[ABE_HEADER.size:end])
+        if len(key) != 32:
+            raise Refused("Chave de atributos não liberou um fator válido.")
+        return AESGCM(key).decrypt(nonce, blob[end:], blob[:end])
+
+
+class Vault:
+    def __init__(self, args):
+        if not S3_ORIGIN.fullmatch(args.bucket) or not re.fullmatch(r"[0-9]{12}", args.account):
+            raise Refused("Exigidos bucket e ID AWS válidos.")
+        self.client = service("s3", args.region)
+        self.location = dict(Bucket=args.bucket, ExpectedBucketOwner=args.account)
+
+    def create(self, token, blob):
+        self.client.put_object(Key="rxaccess/v1/" + token, Body=blob,
+                               IfNoneMatch="*", ContentType="application/octet-stream",
+                               ServerSideEncryption="AES256", **self.location)
+
+    def fetch(self, token):
+        if not TOKEN.fullmatch(token):
+            raise Refused("Token de cofre inválido.")
+        response = self.client.get_object(Key="rxaccess/v1/" + token, **self.location)
+        with response["Body"] as body:
+            size = response["ContentLength"]
+            if not HEADER.size + 17 <= size <= MAX_OBJECT:
+                raise Refused("Tamanho inválido no cofre.")
+            blob = body.read(MAX_OBJECT + 1)
+            if len(blob) != size:
+                raise Refused("Cofre devolveu um envelope incompleto.")
+            return blob
+
+
+def cli():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("wrap", "unwrap", "deposit", "redeem"):
+        cmd = commands.add_parser(name)
+        if name == "redeem":
+            cmd.add_argument("--token-file", required=True)
+        else:
+            cmd.add_argument("--in", dest="source", required=True)
+        cmd.add_argument("--out", required=True)
+        cmd.add_argument("--kms-key", required=True)
+        cmd.add_argument("--abe-public", help="parâmetros públicos CP-ABE (mpk.cpabe)")
+        if name in ("wrap", "deposit"):
+            cmd.add_argument("--abe-policy", help="política CP-ABE, por exemplo Manager and Finance")
+        else:
+            cmd.add_argument("--abe-private", help="chave de atributos emitida pela autoridade")
+        cmd.add_argument("--nitro", action="store_true", help="exige a libnsm e o Nitro Secure Module")
+        if name in ("deposit", "redeem"):
+            cmd.add_argument("--bucket", required=True)
+            cmd.add_argument("--account", required=True)
+            cmd.add_argument("--region", required=True)
+    args = parser.parse_args()
+    if os.path.lexists(args.out):
+        raise Refused("Arquivo de saída já existe.")
+    # Não permite dumps de núcleo do próprio processo nem do OpenSSL filho.
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    abe = Abe(args)
+    kms = Kms(args)
+    if args.cmd == "wrap":
+        publish(args.out, abe.wrap(kms.wrap(bounded_file(args.source, MAX_INNER))))
+    elif args.cmd == "unwrap":
+        publish(args.out, kms.unwrap(abe.unwrap(bounded_file(args.source, MAX_OBJECT))))
+    elif args.cmd == "deposit":
+        object_id = secrets.token_bytes(32)
+        token = "rxt1_" + object_id.hex()
+        blob = abe.wrap(kms.wrap(bounded_file(args.source, MAX_INNER), object_id))
+        vault = Vault(args)
+        # Preserva o identificador se a rede falhar depois de o cofre aceitar a escrita.
+        publish(args.out, (token + "\n").encode("ascii"))
+        try:
+            vault.create(token, blob)
+        except Exception:
+            raise Refused("Depósito não confirmado. Guarde o token e confirme com redeem ou na auditoria.") from None
+    else:
+        raw = bounded_file(args.token_file, 70)
+        token = raw.removesuffix(b"\n").decode("ascii")
+        blob = Vault(args).fetch(token)
+        publish(args.out, kms.unwrap(abe.unwrap(blob), bytes.fromhex(token[5:])))
+
+
+if __name__ == "__main__":
+    try:
+        cli()
+    except Refused as exc:
+        sys.exit(str(exc))
+    except Exception as exc:
+        # Não expõe respostas do provedor, caminhos, tokens, nem dados do usuário.
+        sys.exit("Operação recusada (" + type(exc).__name__ + ").")

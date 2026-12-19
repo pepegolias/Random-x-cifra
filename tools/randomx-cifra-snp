@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""Run the unmodified RandomX-Cifra CLI in the reconciled AMD SEV-SNP Linux guest."""
+import argparse
+import contextlib
+import ctypes
+import datetime
+import hashlib
+import hmac
+import os
+from pathlib import Path
+import re
+import resource
+import secrets
+import signal
+import socket
+import ssl
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+HELLO = b"RXSNP1\0"
+DOMAIN = b"RandomX-Cifra/snp-tls/1\x00"
+WIRE = struct.Struct(">BQQQQQ")
+RESULT = struct.Struct(">BQQ")
+SIZE = struct.Struct(">I")
+MAX_DATA = 64 * 1024 ** 2
+MAX_ENVELOPE = MAX_DATA + 1024 + 2624 + 32
+CHUNK = 128 * 1024
+REPORT_LEN = 1184
+MAX_CERT = 8 * 1024
+CIPHER = "/usr/local/bin/randomx-cifra"
+CHANNEL = "/usr/local/libexec/rxc-snp-channel"
+SEAL, UNLOCK, INIT, ADVANCE = 1, 2, 3, 4
+ALPN = "rxc-snp/1"
+TLS_LIMIT = 180
+OP_TIMEOUT = 1800
+POLICY_SIZE = 128
+
+
+class Refused(Exception):
+    pass
+
+
+def recv_exact(sock, length):
+    data = bytearray(length)
+    view = memoryview(data)
+    while view:
+        n = sock.recv_into(view)
+        if not n:
+            raise Refused("Sessão interrompida.")
+        view = view[n:]
+    return data
+
+
+def frame(sock, data):
+    sock.sendall(SIZE.pack(len(data)))
+    sock.sendall(data)
+
+
+def read_frame(sock, limit):
+    (length,) = SIZE.unpack(recv_exact(sock, SIZE.size))
+    if not 0 < length <= limit:
+        raise Refused("Quadro de atestação inválido.")
+    return bytes(recv_exact(sock, length))
+
+
+def report_data(nonce, cert, core_digest):
+    return hashlib.sha512(DOMAIN + nonce + hashlib.sha256(cert).digest() + core_digest).hexdigest()
+
+
+def open_core():
+    fd = os.open(CIPHER, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022
+                or not st.st_mode & 0o100 or not 0 < st.st_size <= 128 * 1024 ** 2):
+            raise Refused("Binário da cifra não pertence à base medida.")
+        with os.fdopen(os.dup(fd), "rb") as h:
+            digest = hashlib.sha256()
+            for n in chunks(st.st_size):
+                part = h.read(n)
+                if len(part) != n:
+                    raise Refused("Binário da cifra modificado durante leitura.")
+                digest.update(part)
+            if h.read(1):
+                raise Refused("Binário da cifra modificado durante leitura.")
+        os.lseek(fd, 0, os.SEEK_SET)
+        return fd, digest.digest()
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def tls_context(server=False):
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    c.minimum_version = ssl.TLSVersion.TLSv1_3
+    c.set_alpn_protocols([ALPN])
+    c.options |= ssl.OP_NO_TICKET
+    if server:
+        c.num_tickets = 0
+        c.verify_mode = ssl.CERT_REQUIRED
+    else:
+        # Trust is installed from the verified quote below, not the DNS hostname.
+        c.check_hostname = False
+        c.verify_mode = ssl.CERT_REQUIRED
+    return c
+
+
+def make_tls_server(nonce, client_ca, core_digest):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "rxc-snp-session")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .sign(key, hashes.SHA256()))
+    der = cert.public_bytes(serialization.Encoding.DER)
+    report = subprocess.run([CHANNEL, "prove", report_data(nonce, der, core_digest)],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, check=True, timeout=30).stdout
+    if len(report) != REPORT_LEN:
+        raise Refused("Laudo SNP ausente ou com formato inválido.")
+    c = tls_context(server=True)
+    c.load_verify_locations(cafile=client_ca)
+    # A chave efêmera de TLS nunca é escrita no sistema de arquivos.
+    fd = os.memfd_create("rxc-snp-tls", os.MFD_CLOEXEC)
+    try:
+        with os.fdopen(os.dup(fd), "wb") as handle:
+            handle.write(cert.public_bytes(serialization.Encoding.PEM))
+            handle.write(key.private_bytes(serialization.Encoding.PEM,
+                                           serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+        os.lseek(fd, 0, os.SEEK_SET)
+        c.load_cert_chain("/proc/self/fd/" + str(fd))
+    finally:
+        os.close(fd)
+    return c, der, report
+
+
+def check_hex(value, width):
+    if not re.fullmatch("[0-9A-Fa-f]{" + str(2 * width) + "}", value):
+        raise argparse.ArgumentTypeError(f"Esperado hexadecimal de {width} bytes.")
+    return value.lower()
+
+
+def make_tls_client(sock, args):
+    nonce = secrets.token_bytes(32)
+    sock.sendall(HELLO + nonce)
+    der = read_frame(sock, MAX_CERT)
+    report = read_frame(sock, REPORT_LEN)
+    if len(report) != REPORT_LEN:
+        raise Refused("Laudo SNP com tamanho inválido.")
+    # Same signed policy, VCEK, time and report checks as the core's SNP path.
+    subprocess.run([CHANNEL, "verify", report_data(nonce, der, bytes.fromhex(args.core_sha256)),
+                    args.core_sha256], input=report, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=True, timeout=115)
+    c = tls_context()
+    c.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(der))
+    c.load_cert_chain(args.client_cert, args.client_key)
+    secured = c.wrap_socket(sock, suppress_ragged_eofs=False)
+    try:
+        if (secured.selected_alpn_protocol() != ALPN or
+                not hmac.compare_digest(secured.getpeercert(binary_form=True), der)):
+            raise Refused("O certificado TLS não corresponde ao atestado.")
+        return secured
+    except BaseException:
+        secured.close()
+        raise
+
+
+def read_fd(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    h = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(h.fileno()).st_mode):
+        h.close()
+        raise Refused("Entrada precisa ser um arquivo regular.")
+    return h
+
+
+def source_length(h):
+    return os.fstat(h.fileno()).st_size
+
+
+def send_file(sock, h, length):
+    for n in chunks(length):
+        buf = h.read(n)
+        if len(buf) != n:
+            raise Refused("Arquivo modificado durante a transmissão.")
+        sock.sendall(buf)
+
+
+def chunks(length):
+    while length:
+        n = min(length, CHUNK)
+        yield n
+        length -= n
+
+
+def receive_file(sock, path, length, durable=False):
+    with open(path, "xb") as h:
+        for n in chunks(length):
+            h.write(recv_exact(sock, n))
+        if durable:
+            h.flush()
+            os.fsync(h.fileno())
+
+
+def check_lengths(fields):
+    op, a, b, c, d, e = fields
+    if op == SEAL:
+        ok = a <= MAX_DATA and b == 1280 and c == 1044 and d in (0, 1280) and e <= MAX_DATA
+    elif op == UNLOCK:
+        ok = 0 < a <= MAX_ENVELOPE and b == c == 1280 and d == e == 0
+    elif op == INIT:
+        ok = a == POLICY_SIZE and b == 32 and c == d == e == 0
+    elif op == ADVANCE:
+        ok = a == POLICY_SIZE and b == c == d == e == 0
+    else:
+        ok = False
+    if not ok:
+        raise Refused("Operação ou tamanhos inválidos.")
+
+
+def child(core_fd, argv, pass_fds=()):
+    with subprocess.Popen(["/proc/self/fd/" + str(core_fd), *argv], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          pass_fds=(*pass_fds, core_fd)) as p:
+        try:
+            status = p.wait(timeout=OP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # Deixa o processo limpar antes de sair; nada executa no host.
+            p.terminate()
+            p.wait()
+            raise Refused("Tempo excedido. O processo da cifra foi cancelado.")
+    if status:
+        raise Refused("O binário recusou a operação ou os requisitos da plataforma.")
+
+
+def check_iv_state(path):
+    with read_fd(path) as state:
+        st = os.fstat(state.fileno())
+        if (st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1 or
+                state.read(8) != b"RXIVLG12"):
+            raise Refused("Diário existente e privado de IV obrigatório; não será recriado.")
+
+
+@contextlib.contextmanager
+def inhibit():
+    """Keep logind's inhibitor across all guest-side staging and processing."""
+    D = ctypes
+    lib = D.CDLL("libsystemd.so.0")
+    lib.sd_bus_open_system.argtypes = [D.POINTER(D.c_void_p)]
+    lib.sd_bus_open_system.restype = D.c_int
+    lib.sd_bus_call_method.argtypes = [D.c_void_p, D.c_char_p, D.c_char_p,
+                                      D.c_char_p, D.c_char_p, D.c_void_p,
+                                      D.POINTER(D.c_void_p), D.c_char_p]
+    lib.sd_bus_call_method.restype = D.c_int
+    lib.sd_bus_message_read.argtypes = [D.c_void_p, D.c_char_p]
+    lib.sd_bus_message_read.restype = D.c_int
+    for unref in (lib.sd_bus_message_unref, lib.sd_bus_unref):
+        unref.argtypes = [D.c_void_p]
+        unref.restype = D.c_void_p
+    bus, message, raw = D.c_void_p(), D.c_void_p(), D.c_int(-1)
+    fd = -1
+    try:
+        if lib.sd_bus_open_system(D.byref(bus)) < 0:
+            raise Refused("logind indisponível no guest.")
+        if lib.sd_bus_call_method(
+                bus, b"org.freedesktop.login1", b"/org/freedesktop/login1",
+                b"org.freedesktop.login1.Manager", b"Inhibit", None, D.byref(message),
+                b"ssss", D.c_char_p(b"sleep:shutdown"), D.c_char_p(b"RandomX-Cifra SNP"),
+                D.c_char_p(b"Limpeza de dados sensiveis"), D.c_char_p(b"block")) < 0:
+            raise Refused("Não foi possível bloquear suspensão durante a operação.")
+        if lib.sd_bus_message_read(message, b"h", D.byref(raw)) <= 0 or raw.value < 0:
+            raise Refused("logind não forneceu uma trava válida.")
+        fd = os.dup(raw.value)
+        yield
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if message.value:
+            lib.sd_bus_message_unref(message)
+        if bus.value:
+            lib.sd_bus_unref(bus)
+
+
+def operate(sock, args, core_fd):
+    fields = WIRE.unpack(recv_exact(sock, WIRE.size))
+    check_lengths(fields)
+    op, a, b, c, d, e = fields
+    if op in (INIT, ADVANCE):
+        fingerprint = hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
+        if not any(hmac.compare_digest(fingerprint, x) for x in args.admin_cert_sha256):
+            raise Refused("Sessão sem autorização administrativa.")
+    if op == SEAL:
+        if not args.iv_state:
+            raise Refused("Seal não habilitado nesta implantação.")
+        check_iv_state(args.iv_state)
+    with tempfile.TemporaryDirectory(prefix="job-", dir=args.work_dir) as td:
+        root = Path(td)
+        paths = [str(root / str(i)) for i in range(7)]
+        for i, length in enumerate((a, b, c, d, e)):
+            # Input may be an empty plaintext for seal; create its file anyway.
+            if length or (op == SEAL and i == 0):
+                receive_file(sock, paths[i], length)
+        out, target = paths[5:]
+        if op == SEAL:
+            cmd = ["seal", "--in", paths[0], "--key", paths[1], "--iv-user", paths[2],
+                   "--iv-state", args.iv_state, "--out", out, "--target-out", target]
+            if d:
+                cmd += ["--salt", paths[3]]
+            if e:
+                cmd += ["--cover-wav", paths[4]]
+            child(core_fd, cmd)
+        elif op == UNLOCK:
+            child(core_fd, ["unlock", "--in", paths[0], "--key", paths[1],
+                   "--target", paths[2], "--out", out])
+        elif op == INIT:
+            pr, pw = os.pipe2(os.O_CLOEXEC)
+            try:
+                with read_fd(paths[1]) as pepper:
+                    if os.write(pw, pepper.read(32)) != 32:
+                        raise Refused("Falha ao preparar o pepper.")
+                os.close(pw)
+                pw = -1
+                child(core_fd, ["security-init", "--authority-public", args.authority_public,
+                       "--policy", paths[0], "--pepper-fd", str(pr)], (pr,))
+            finally:
+                os.close(pr)
+                if pw >= 0:
+                    os.close(pw)
+        elif op == ADVANCE:
+            child(core_fd, ["policy-advance", "--policy", paths[0]])
+
+        if op in (SEAL, UNLOCK):
+            with contextlib.ExitStack() as ctx:
+                h = ctx.enter_context(read_fd(out))
+                t = ctx.enter_context(read_fd(target)) if op == SEAL else None
+                n, m = source_length(h), source_length(t) if t is not None else 0
+                if not (n <= (MAX_ENVELOPE if op == SEAL else MAX_DATA)
+                        and m == (1280 if op == SEAL else 0)):
+                    raise Refused("Saída inesperada do binário.")
+                sock.sendall(RESULT.pack(0, n, m))
+                send_file(sock, h, n)
+                if t is not None:
+                    send_file(sock, t, m)
+        else:
+            sock.sendall(RESULT.pack(0, 0, 0))
+
+
+def serve(args):
+    stopping = False
+
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    if os.getuid() == 0:
+        raise Refused("Use conta dedicada não root dentro do guest.")
+    p = Path(args.work_dir).resolve(strict=True)
+    st = p.stat()
+    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077
+            or subprocess.check_output(["/usr/bin/stat", "-f", "-c", "%T", p]).strip() != b"ramfs"):
+        raise Refused("Área de trabalho precisa ser ramfs privada do guest.")
+    with open("/proc/swaps", encoding="ascii") as swaps:
+        if len(swaps.readlines()) != 1:
+            raise Refused("A área sensível requer swap desativado.")
+    args.work_dir = str(p)
+    if args.iv_state:
+        check_iv_state(args.iv_state)
+    # Never expose a general shell; one single-operation TLS session at a time.
+    core_fd, core_digest = open_core()
+    with contextlib.ExitStack() as ctx:
+        ctx.callback(os.close, core_fd)
+        listener = ctx.enter_context(socket.create_server((args.bind, args.port), backlog=8))
+        listener.settimeout(1.0)
+        while not stopping:
+            try:
+                conn, _ = listener.accept()
+            except TimeoutError:
+                continue
+            with conn:
+                conn.settimeout(TLS_LIMIT)
+                try:
+                    first = recv_exact(conn, len(HELLO) + 32)
+                    if first[:len(HELLO)] != HELLO:
+                        continue
+                    c, der, report = make_tls_server(bytes(first[len(HELLO):]), args.client_ca, core_digest)
+                    frame(conn, der)
+                    frame(conn, report)
+                    with c.wrap_socket(conn, server_side=True, suppress_ragged_eofs=False) as secure:
+                        if secure.selected_alpn_protocol() != ALPN:
+                            continue
+                        try:
+                            with inhibit():
+                                operate(secure, args, core_fd)
+                        except (Refused, OSError, ValueError, subprocess.SubprocessError):
+                            # A partial result must instead end as an incomplete frame
+                            # on the client; no second response after publication.
+                            pass
+                except (Refused, OSError, ValueError, subprocess.SubprocessError):
+                    continue
+
+
+def publish_dir(stage, target):
+    # Linux renameat2 with RENAME_NOREPLACE publishes all files as a unit.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(stage), -100, os.fsencode(target), 1):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    dfd = os.open(Path(target).parent, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def request(args):
+    op = {"seal": SEAL, "unlock": UNLOCK, "init": INIT, "advance": ADVANCE}[args.command]
+    if op in (SEAL, UNLOCK):
+        if os.path.lexists(args.out_dir):
+            raise Refused("Destino já existe.")
+    if op == SEAL:
+        wanted = (args.source, args.key, args.iv_user, args.salt, args.cover_wav)
+    elif op == UNLOCK:
+        wanted = (args.source, args.key, args.target, None, None)
+    elif op == INIT:
+        wanted = (args.policy, args.pepper, None, None, None)
+    else:
+        wanted = (args.policy, None, None, None, None)
+    with contextlib.ExitStack() as ctx:
+        hs = [ctx.enter_context(read_fd(path)) if path else None for path in wanted]
+        sizes = [source_length(h) if h is not None else 0 for h in hs]
+        if op == SEAL and any(h is not None and sizes[i] == 0 for i, h in enumerate(hs) if i in (3, 4)):
+            raise Refused("Salt ou WAV explicitamente fornecido está vazio.")
+        check_lengths((op, *sizes))
+        conn = ctx.enter_context(socket.create_connection((args.host, args.port), timeout=TLS_LIMIT))
+        secure = ctx.enter_context(make_tls_client(conn, args))
+        # Only here may user secrets or plaintext be transmitted.
+        secure.settimeout(OP_TIMEOUT + TLS_LIMIT)
+        secure.sendall(WIRE.pack(op, *sizes))
+        for h, n in zip(hs, sizes):
+            if h is not None:
+                send_file(secure, h, n)
+        status, a, b = RESULT.unpack(recv_exact(secure, RESULT.size))
+        if status or (op == SEAL and not (0 < a <= MAX_ENVELOPE and b == 1280)) or (
+                op == UNLOCK and not (a <= MAX_DATA and b == 0)) or (
+                op in (INIT, ADVANCE) and (a or b)):
+            raise Refused("O guest recusou a operação ou respondeu fora do formato.")
+        if op in (SEAL, UNLOCK):
+            target = Path(args.out_dir).absolute()
+            with tempfile.TemporaryDirectory(prefix=".rxcsnp-", dir=target.parent) as enclosing:
+                result = Path(enclosing, "result")
+                result.mkdir(mode=0o700)
+                if op == SEAL:
+                    receive_file(secure, result / ("sealed.wav" if args.cover_wav else "sealed.rxc"), a, True)
+                    receive_file(secure, result / "sealed.target", b, True)
+                else:
+                    receive_file(secure, result / "clear.bin", a, True)
+                dfd = os.open(result, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+                publish_dir(result, target)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="command", required=True)
+    server = sub.add_parser("serve")
+    server.add_argument("--bind", required=True)
+    server.add_argument("--port", type=int, default=8443)
+    server.add_argument("--client-ca", required=True)
+    server.add_argument("--authority-public", required=True)
+    server.add_argument("--admin-cert-sha256", action="append", default=[],
+                        type=lambda v: check_hex(v, 32))
+    server.add_argument("--work-dir", required=True)
+    server.add_argument("--iv-state", type=lambda v: str(Path(v).absolute()))
+    for name in ("seal", "unlock", "init", "advance"):
+        c = sub.add_parser(name)
+        c.add_argument("--host", required=True)
+        c.add_argument("--port", type=int, default=8443)
+        c.add_argument("--client-cert", required=True)
+        c.add_argument("--client-key", required=True)
+        c.add_argument("--core-sha256", required=True, type=lambda v: check_hex(v, 32))
+        if name in ("seal", "unlock"):
+            c.add_argument("--in", dest="source", required=True)
+            c.add_argument("--key", required=True)
+            c.add_argument("--out-dir", required=True)
+        if name == "seal":
+            c.add_argument("--iv-user", required=True)
+            c.add_argument("--salt")
+            c.add_argument("--cover-wav")
+        if name == "unlock":
+            c.add_argument("--target", required=True)
+        if name in ("init", "advance"):
+            c.add_argument("--policy", required=True)
+        if name == "init":
+            c.add_argument("--pepper", required=True)
+    args = p.parse_args()
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.umask(0o077)
+    if args.command == "serve":
+        serve(args)
+    else:
+        request(args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Refused, OSError, ValueError, subprocess.SubprocessError) as e:
+        print(str(e) if isinstance(e, Refused) else "Operação SEV-SNP recusada (" + type(e).__name__ + ").",
+              file=sys.stderr)
+        sys.exit(1)

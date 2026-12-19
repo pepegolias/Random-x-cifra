@@ -1,0 +1,16 @@
+[Unit]
+Description=Forward one RandomX-Cifra SNP attestation session
+
+[Service]
+Type=exec
+User=rxc-snp-relay
+Group=rxc-snp-relay
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/bin/ssh -F /etc/randomx-cifra/snp-verifier-ssh.conf -T rxc-snp-verifier
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RuntimeMaxSec=20s

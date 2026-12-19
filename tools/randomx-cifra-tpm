@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Explicit local TPM2 PCR-bound provisioning for an existing RXCIFR15 key."""
+import argparse
+import ctypes
+import hashlib
+import hmac
+import os
+from pathlib import Path
+import re
+import resource
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+PCR = "sha256:0,1,2,3,4,5,6,7"
+PCR_LEN = 32 * 8
+TPM = "device:/dev/tpmrm0"
+HEADER = struct.Struct(">8sB32s12sHHH")
+MAGIC = b"RXTPM030"
+LIMIT = 16384
+KEY, PEPPER, SALT = 1, 2, 3
+SIZES = {KEY: 1280, PEPPER: 32, SALT: 1280}
+KINDS = {"key": KEY, "pepper": PEPPER, "salt": SALT}
+def cipher_binary():
+    here=Path(__file__).resolve().parent
+    adjacent=here/"randomx-cifra"
+    if os.path.lexists(adjacent):
+        return str(adjacent)
+    source=here.parent
+    if here.name=="tools" and (source/"Makefile.cifra").is_file():
+        return str(source/"build-cifra"/"randomx-cifra")
+    return str(adjacent)
+
+CIPHER = cipher_binary()
+TOOL_DIR = "/usr/bin"
+
+
+class Refused(Exception):
+    pass
+
+
+def read_file(path, limit):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            raise Refused("Arquivo de entrada inválido.")
+        result = f.read(limit + 1)
+        if len(result) != st.st_size:
+            raise Refused("Arquivo de entrada foi alterado.")
+        return result
+
+
+def run(tool, *args, data=None):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("TPM2TOOLS_", "TSS2_", "TCTI_", "TPM2OPENSSL_"))}
+    return subprocess.run([str(Path(TOOL_DIR) / ("tpm2_" + tool)), "-T", TPM, *args],
+                          input=data, capture_output=True, check=True,
+                          timeout=30, env=env).stdout
+
+
+def approved_pcrs(folder, expected):
+    actual_path = str(folder / "observed")
+    run("pcrread", "-o", actual_path, PCR)
+    actual = read_file(actual_path, PCR_LEN)
+    if len(expected) != PCR_LEN or not hmac.compare_digest(actual, expected):
+        raise Refused("PCRs não correspondem ao perfil de boot aprovado.")
+
+
+def publish(path, blob):
+    target = Path(path)
+    with tempfile.TemporaryDirectory(prefix=".rxpcr-", dir=target.parent) as td:
+        stage = Path(td, "object")
+        with open(stage, "xb") as f:
+            f.write(blob)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(stage, target)
+        fd = os.open(target.parent, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def seal(folder, parent, expected, kind, clear):
+    if len(clear) != SIZES[kind]:
+        raise Refused("O tamanho do segredo não corresponde ao tipo.")
+    approved_pcrs(folder, expected)
+    pcr, policy, pub, priv = (str(folder / n) for n in ("expected", "policy", "public", "private"))
+    Path(pcr).write_bytes(expected)
+    run("createpolicy", "--policy-pcr", "-g", "sha256", "-l", PCR, "-f", pcr, "-L", policy)
+    dek = AESGCM.generate_key(bit_length=256)
+    run("create", "-C", parent, "-g", "sha256", "-G", "keyedhash", "-a",
+        "fixedtpm|fixedparent", "-L", policy, "-i", "-", "-u", pub, "-r", priv, data=dek)
+    # Catch an unexpected boot measurement transition during provisioning.
+    approved_pcrs(folder, expected)
+    a, b = read_file(pub, 4096), read_file(priv, 4096)
+    if not a or not b:
+        raise Refused("TPM não produziu um objeto de selamento.")
+    nonce = os.urandom(12)
+    aad = HEADER.pack(MAGIC, kind, hashlib.sha256(expected).digest(), nonce, len(a), len(b), len(clear)) + a + b
+    return aad + AESGCM(dek).encrypt(nonce, clear, aad)
+
+
+def unpack(blob, expected, kind):
+    if not HEADER.size + 16 <= len(blob) <= LIMIT:
+        raise Refused("Envelope TPM inválido.")
+    magic, k, profile, nonce, a, b, size = HEADER.unpack_from(blob)
+    end = HEADER.size + a + b
+    if (magic != MAGIC or k != kind or size != SIZES[kind] or not (0 < a <= 4096 and 0 < b <= 4096)
+            or end + size + 16 != len(blob)
+            or not hmac.compare_digest(profile, hashlib.sha256(expected).digest())):
+        raise Refused("Envelope TPM incompatível com o perfil ou tipo.")
+    return nonce, blob[HEADER.size:HEADER.size + a], blob[HEADER.size + a:end], blob[:end], blob[end:]
+
+
+def unseal(folder, parent, expected, kind, blob):
+    nonce, pub, priv, aad, ciphertext = unpack(blob, expected, kind)
+    approved_pcrs(folder, expected)
+    paths = {n: str(folder / n) for n in ("expected", "public", "private", "object")}
+    for n, data in (("expected", expected), ("public", pub), ("private", priv)):
+        Path(paths[n]).write_bytes(data)
+    try:
+        run("load", "-C", parent, "-u", paths["public"], "-r", paths["private"], "-c", paths["object"])
+        # Let tpm2_unseal create and consume the real PolicyPCR session in
+        # a single TPM tool invocation; avoids policy-session gapping.
+        dek = run("unseal", "-c", paths["object"], "-p", "pcr:" + PCR + "=" + paths["expected"])
+        if len(dek) != 32:
+            raise Refused("Objeto TPM não liberou uma chave de envelope válida.")
+        return AESGCM(dek).decrypt(nonce, ciphertext, aad)
+    finally:
+        # Best-effort cleanup of this context only; never flush other jobs.
+        for n in ("object",):
+            if Path(paths[n]).exists():
+                try:
+                    run("flushcontext", paths[n])
+                except (OSError, subprocess.SubprocessError):
+                    pass
+
+
+def memfd(data):
+    import fcntl
+    fd = os.memfd_create("rx-pcr", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        os.fchmod(fd, 0o400)
+        with os.fdopen(os.dup(fd), "wb") as stream:
+            stream.write(data)
+        os.lseek(fd, 0, os.SEEK_SET)
+        # Linux UAPI constants, also on Python builds that omit their names.
+        fcntl.fcntl(fd, getattr(fcntl, "F_ADD_SEALS", 1033), 0x000F)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def invoke(executable, command, args, data, salt=None):
+    if command == "security-init":
+        fd, write = os.pipe2(os.O_CLOEXEC)
+        try:
+            try:
+                if os.write(write, data) != len(data):
+                    raise Refused("Pipe de pepper incompleto.")
+            finally:
+                os.close(write)
+            return subprocess.run([executable, command, *args, "--pepper-fd", str(fd)], pass_fds=(fd,)).returncode
+        finally:
+            os.close(fd)
+    fds = []
+    try:
+        fd = memfd(data)
+        fds.append(fd)
+        extra = ["--key", "/proc/self/fd/" + str(fd)]
+        if salt is not None:
+            fd = memfd(salt)
+            fds.append(fd)
+            extra.extend(["--salt", "/proc/self/fd/" + str(fd)])
+        return subprocess.run([executable, command, *args, *extra], pass_fds=tuple(fds)).returncode
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    sub = p.add_subparsers(dest="action", required=True)
+    for action in ("provision", "seal", "unlock", "security-init"):
+        cmd = sub.add_parser(action, allow_abbrev=False)
+        cmd.add_argument("--parent", required=True)
+        cmd.add_argument("--pcr-profile", required=True)
+        if action == "provision":
+            cmd.add_argument("--kind", choices=KINDS, required=True)
+            cmd.add_argument("--input", required=True)
+            cmd.add_argument("--out", required=True)
+        else:
+            cmd.add_argument("--bundle", required=True)
+        if action == "seal":
+            cmd.add_argument("--salt-bundle")
+            cmd.add_argument("--kdf-profile", choices=("gpu-stream29",))
+        if action == "security-init":
+            cmd.add_argument("--authority-public", required=True)
+            cmd.add_argument("--policy", required=True)
+        if action in ("seal", "unlock"):
+            for name in ("in", "out"):
+                cmd.add_argument("--" + name, required=True)
+            cmd.add_argument("--portable", action="store_true")
+        if action == "seal":
+            for name in ("target-out", "iv-user", "iv-state"):
+                cmd.add_argument("--" + name, required=True)
+            cmd.add_argument("--cover-wav")
+        if action == "unlock":
+            cmd.add_argument("--target", required=True)
+    a = p.parse_args()
+    if not re.fullmatch(r"0x81[0-7][0-9a-fA-F]{5}", a.parent):
+        raise Refused("Use um identificador de pai persistente da hierarquia Owner.")
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+        raise Refused("Não foi possível impedir core dumps.")
+    os.umask(0o077)
+    with open("/proc/swaps", encoding="ascii") as swaps:
+        if len(swaps.readlines()) != 1:
+            raise Refused("O auxiliar TPM só aceita um host Linux sem swap ativo.")
+    expected = read_file(a.pcr_profile, PCR_LEN)
+    if len(expected) != PCR_LEN:
+        raise Refused("Perfil PCR deve conter exatamente 256 bytes.")
+    with tempfile.TemporaryDirectory(prefix="rxpcr-") as tmp:
+        folder = Path(tmp)
+        if a.action == "provision":
+            k = KINDS[a.kind]
+            publish(a.out, seal(folder, a.parent, expected, k, read_file(a.input, SIZES[k])))
+            return 0
+        kind = PEPPER if a.action == "security-init" else KEY
+        data = unseal(folder, a.parent, expected, kind, read_file(a.bundle, LIMIT))
+        salt = None
+        if a.action == "security-init":
+            cli = ["--authority-public", a.authority_public, "--policy", a.policy]
+        else:
+            cli = ["--in", getattr(a, "in"), "--out", a.out]
+            if a.portable:
+                cli.append("--portable")
+            if a.action == "seal":
+                cli.extend(["--target-out", a.target_out, "--iv-user", a.iv_user, "--iv-state", a.iv_state])
+                if a.cover_wav:
+                    cli.extend(["--cover-wav", a.cover_wav])
+                if a.kdf_profile:
+                    cli.extend(["--kdf-profile", a.kdf_profile])
+                if a.salt_bundle:
+                    salt_dir = folder / "salt"
+                    salt_dir.mkdir()
+                    salt = unseal(salt_dir, a.parent, expected, SALT, read_file(a.salt_bundle, LIMIT))
+            else:
+                cli.extend(["--target", a.target])
+        return invoke(CIPHER, a.action, cli, data, salt)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Refused as e:
+        sys.exit(str(e))
+    except Exception:
+        # Never print tpm2-tools output, secret bytes, or tracebacks.
+        sys.exit("Operação TPM/selamento recusada; nenhuma alternativa sem TPM.")
