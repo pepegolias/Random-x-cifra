@@ -1,6 +1,6 @@
 # Protocolo atual
 
-Para novos arquivos sem R3: [RXCIFR18, equações v0.18](equacoes-cifra-v0.18.md) sobre a [base reconciliada](EQUACOES-RECONCILIACAO.md). RXCIFR15/16/17 conservam seus caminhos históricos de leitura. Leia VALIDACAO.md.
+Para novos arquivos sem R3: [RXCIFR19, equações v0.19](equacoes-cifra-v0.19.md) sobre a [base reconciliada](EQUACOES-RECONCILIACAO.md). RXCIFR15/16/17/18 conservam seus caminhos históricos de leitura. Leia VALIDACAO.md.
 
 
 Adenda 15.1.0: geracao de novos salts requer contador TPM2 conforme TPM-COUNTER.md e equacoes-cifra-v0.17.md. A leitura do salt encapsulado nao incrementa TPM. Layout RXCIFR15 preservado.

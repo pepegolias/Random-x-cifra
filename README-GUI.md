@@ -20,7 +20,7 @@ escolhido. Para instalar as duas variantes, use prefixos diferentes.
   Escolha duas saídas novas, uma para o cifrado e outra para o target.
   Se selecionar um WAV PCM de cobertura, a interface chama o mesmo
   empacotamento WAV da versão de terminal.
-- **Abrir / decifrar:** selecione o RXCIFR15 ou WAV, a chave, o target e
+- **Abrir / decifrar:** selecione o contêiner RXCIFR ou WAV, a chave, o target e
   um caminho novo para o arquivo recuperado.
 - **Ferramentas:** permite consultar metadados .rxc, gerar chave, salt, IV
   central e ficha, gerar autoridade, assinar política e diagnosticar o host.
@@ -37,6 +37,6 @@ README-CIFRA.md, TPM-COUNTER.md e README-ENERGIA-17.md. A variante com R3
 
 Na base reconciliada, as saídas sensíveis (por exemplo, target e recuperado)
 precisam estar em um diretório RAMFS privado. A GUI não monta RAMFS nem
-contorna a recusa do backend. A escrita nativa agora usa RXCIFR17; a
+contorna a recusa do backend. A escrita nativa agora usa RXCIFR19; a
 ficha de IV e o diário devem seguir as orientações de migração do CLI,
 sem recriar um diário usado para continuar cifrando.

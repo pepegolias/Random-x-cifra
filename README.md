@@ -1,6 +1,6 @@
 # Fork local RandomX-Cifra 8.0.0
 
-A variante sem R3 grava RXCIFR18. Veja [README-CIFRA.md](README-CIFRA.md), [protocol.md](protocol.md) e as [equações v0.18](equacoes-cifra-v0.18.md). Compilação offline: `make -f Makefile.cifra`. O texto abaixo documenta o projeto RandomX original.
+A variante sem R3 grava RXCIFR19. Veja [README-CIFRA.md](README-CIFRA.md), [protocol.md](protocol.md) e as [equações v0.19](equacoes-cifra-v0.19.md). Compilação offline: `make -f Makefile.cifra`. O texto abaixo documenta o projeto RandomX original.
 
 ---
 

@@ -47,7 +47,7 @@ WORDS = {"seal":"Cifrar", "unlock":"Abrir / decifrar", "info":"Ver metadados",
 OPTIONAL = {"cover-wav", "salt", "block", "lanes"}
 PAGE_HELP = {
     "seal":"O target é necessário para abrir o arquivo. Guarde-o separado da chave.",
-    "unlock":"A mesma tela abre um contêiner RXCIFR15–18 ou um WAV produzido pela cifra.",
+    "unlock":"A mesma tela abre um contêiner RXCIFR15–19 ou um WAV produzido pela cifra.",
     "info":"Metadados sem autenticação. Esta função do executável aceita arquivos .rxc.",
     "keygen":"Selecione o material de chave como arquivo. O programa pode consultar a fonte de entropia configurada.",
     "saltgen":"Gera o salt usando os requisitos do executável, inclusive o contador TPM quando aplicável.",

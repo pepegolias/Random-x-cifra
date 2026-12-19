@@ -67,9 +67,9 @@ def publish(path, data):
 
 
 def inner_format(data):
-    if not (data.startswith((b"RXCIFR15", b"RXCIFR16", b"RXCIFR17", b"RXCIFR18")) or
+    if not (data.startswith((b"RXCIFR15", b"RXCIFR16", b"RXCIFR17", b"RXCIFR18", b"RXCIFR19")) or
             (data[:4] == b"RIFF" and data[8:12] == b"WAVE")):
-        raise Refused("Esperado um contêiner RXCIFR15/16/17/18 ou WAV. Não passe o texto claro.")
+        raise Refused("Esperado um contêiner RXCIFR15/16/17/18/19 ou WAV. Não passe o texto claro.")
 
 
 def parse(blob):

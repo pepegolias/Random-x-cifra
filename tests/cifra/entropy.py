@@ -16,7 +16,7 @@ def main():
     fixture = build / "cifra-entropy-fixture"
     binary = build / "randomx-cifra"
     version = subprocess.check_output([binary, "--version"], text=True, timeout=15)
-    if "RXCIFR18" not in version:
+    if "RXCIFR19" not in version:
         raise SystemExit("FAIL: shipping CLI has wrong format")
     if b"RXC_TEST_" in subprocess.check_output(["strings", binary]):
         raise SystemExit("FAIL: fixture controls in production binary")
@@ -57,7 +57,7 @@ def main():
 
         p = nonces()
         if p.returncode != 0 or p.stdout[:32] != data(64)[:32] or p.stdout[32:] != data(64)[32:]:
-            raise RuntimeError("incorrect RXCIFR18 nonce split")
+            raise RuntimeError("incorrect RXCIFR19 nonce split")
         for p in (nonces(payload=body(63)), nonces(payload=body(65)),
                   nonces(payload=b"{}"), nonces(curl=28), nonces(http=500)):
             if p.returncode != 1 or p.stdout or p.stderr:

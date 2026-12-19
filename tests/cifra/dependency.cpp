@@ -23,7 +23,7 @@ extern "C" void __wrap__ZN7rxargon6deriveEPKhmS1_mPhmjjjS1_mPKN8rxsecure5SplitES
 static unsigned checks=0;
 static void check(bool ok,const char* name){if(!ok)throw std::runtime_error(name);++checks;std::cout<<"PASS: "<<name<<std::endl;}
 static cifra::Bytes inverse(const cifra::Envelope& e,const rxsecure::Split& material){
-    cifra::Cipher cipher(material);return cifra::ctr(cipher,e.iv,e.ciphertext);
+    cifra::Cipher cipher(material,e.version);return cifra::ctr(cipher,e.iv,e.ciphertext);
 }
 static void run(uint32_t version){
     cifra::Envelope e;e.version=version;e.policy.epoch=1;e.plain_size=49;e.day=20260923;e.group=1;e.user=7;e.sequence=0;
@@ -36,7 +36,7 @@ static void run(uint32_t version){
     cifra::KeyGuard target;target.value=cifra::target_commitment(y.value,block,e.salt,e.version);
     auto material=cifra::cipher_keys(root.value,y.value,target.value,block,e.salt,e);
     cifra::Bytes expected(49);for(size_t i=0;i<49;++i)expected[i]=uint8_t(7*i+3);
-    cifra::Cipher cipher(material.dek);e.ciphertext=cifra::ctr(cipher,e.iv,expected);
+    cifra::Cipher cipher(material.dek,e.version);e.ciphertext=cifra::ctr(cipher,e.iv,expected);
     e.tag=cifra::pq_tag(material.mac,e.base(),cifra::Bytes(target.value.begin(),target.value.end()),e.ciphertext);
     check(inverse(e,material.dek)==expected,"correct material works with target and tag checks removed (positive control)");
     auto wrong_iv=e;wrong_iv.iv[0]^=1;
@@ -64,7 +64,7 @@ static void run(uint32_t version){
     check(std::search(bytes.begin(),bytes.end(),y.value.begin(),y.value.end())==bytes.end(),"raw RandomX output is absent from envelope");
     check(std::search(bytes.begin(),bytes.end(),root.value.begin(),root.value.end())==bytes.end(),"K* is absent from envelope");
     m.dek.clear();m.mac.clear();
-    if(version==cifra::WIDE_FORMAT_VERSION){
+    if(cifra::wide_format(version)){
         // Synthetic mono PCM with 128 opposite-parity pairs per aligned block.
         cifra::Bytes cover(44+512*192);
         const auto ascii=[&](size_t at,const char* str){std::copy_n(str,4,cover.begin()+at);};
@@ -81,20 +81,21 @@ static void run(uint32_t version){
         cifra::wav::require_capacity(cover,bytes.size(),{});
         auto packed=cifra::wav::pack(std::move(cover),bytes,wav_key,target.value,pepper,{});
         check(cifra::wav::unpack(packed,wav_key,target.value,pepper,{})==bytes,
-              "native WAV carries an intact RXCIFR18 container (fixture Argon2)");
+              "native WAV carries an intact wide-format container (fixture Argon2)");
         fixed_final=true;
         auto same_digest=cifra::cipher_keys(root.value,y.value,target.value,block,e.salt,e);
         auto new_state=cifra::cipher_keys(root.value,altered_y,target.value,block,e.salt,e);
         check(inverse(e,same_digest.dek)!=inverse(e,new_state.dek),
-              "actual v18 partition observes Y even with every Argon2 output fixed");
+              "actual wide partition observes Y even with every Argon2 output fixed");
         fixed_final=false;
         const auto serial=cifra::Envelope::parse(e.serialize());
         const auto reopened=cifra::cipher_keys(root.value,y.value,target.value,cifra::work_block(serial),e.salt,serial);
-        check(inverse(serial,reopened.dek)==expected,"v18 actual cipher_keys + serialized CTR roundtrip (fixture Argon2)");
+        check(inverse(serial,reopened.dek)==expected,"wide-format actual cipher_keys + serialized CTR roundtrip (fixture Argon2)");
     }
 }
 int main(){try{
     run(cifra::GRAPH_FORMAT_VERSION);
     run(cifra::WIDE_FORMAT_VERSION);
+    run(cifra::AES_EXPANSION_FORMAT_VERSION);
     std::cout<<"PASS: "<<checks<<" dependency checks (finite vectors; not a security proof)\n";return 0;
 }catch(const std::exception& ex){std::cerr<<"FAIL: "<<ex.what()<<'\n';return 1;}}

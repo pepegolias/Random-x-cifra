@@ -12,7 +12,7 @@ case "$(uname -s):$(uname -m)" in Linux:x86_64) ;; *) echo 'Requer Linux x86-64.
 (cd "$pkg" && sha256sum --quiet -c SHA256SUMS)
 "$pkg/bin/randomx-cifra" --version >/dev/null ||
     { echo 'Binário incompatível; confira OpenSSL, glibc e a opção de recompilar.' >&2; exit 1; }
-docs='README-GUI.md README-CIFRA.md README-WAV-28.md README-ACESSO.md README-GPU-29.md README-TPM-PCR-30.md README-SNP-CANAL.md README-ENERGIA-17.md protocol.md equacoes-cifra-v0.17.md EQUACOES-WAV-28.md TPM-COUNTER.md SECURITY-MEMORY.md VALIDACAO.md CHANGELOG.md'
+docs='README-GUI.md README-CIFRA.md README-WAV-28.md README-ACESSO.md README-GPU-29.md README-TPM-PCR-30.md README-SNP-CANAL.md README-ENERGIA-17.md protocol.md equacoes-cifra-v0.17.md equacoes-cifra-v0.18.md equacoes-cifra-v0.19.md EQUACOES-RECONCILIACAO.md EQUACOES-WAV-28.md TPM-COUNTER.md SECURITY-MEMORY.md VALIDACAO.md CHANGELOG.md'
 phase=check
 file() {
     mode=$1; from=$2; to=$3
