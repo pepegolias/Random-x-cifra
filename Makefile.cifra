@@ -134,7 +134,7 @@ hardening-test: all $(BUILD)/cifra-hardening-tests
 partition-test: all $(BUILD)/cifra-hardening-tests $(BUILD)/offline-runner
 	$(BUILD)/offline-runner python3 tests/cifra/partition.py --build $(BUILD)
 # Component coverage without network; the production writer always fetches padding.
-offline-test: wide-kdf-test pq-v16-test channel-formats-test channel-padding-test dependency-test selector-test
+offline-test: aes-expansion-test wide-kdf-test pq-v16-test channel-formats-test channel-padding-test dependency-test selector-test
 qualified-test: $(BUILD)/randomx-cifra
 	@test -n "$(RXC_TEST_RAMFS)" || { echo 'Informe RXC_TEST_RAMFS (ramfs privado em host qualificado)' >&2; exit 2; }
 	python3 tests/cifra/pipeline.py --binary $(BUILD)/randomx-cifra --ramfs "$(RXC_TEST_RAMFS)"
@@ -620,3 +620,7 @@ argon2-alu-check-test: $(BUILD)/argon2-alu-check-tests
 .PHONY: wide-kdf-test
 wide-kdf-test: $(BUILD)/security-v11-tests
 	$(BUILD)/security-v11-tests wide
+
+.PHONY: aes-expansion-test
+aes-expansion-test: $(BUILD)/security-v11-tests
+	$(BUILD)/security-v11-tests aes-expansion

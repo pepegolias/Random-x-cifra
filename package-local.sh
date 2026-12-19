@@ -4,12 +4,12 @@ set -eu
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case $# in 0|1|2) ;; *) echo 'Uso: ./package-local.sh [build-dir] [release-dir]' >&2; exit 2;; esac
 build=${1:-"$src/build-cifra"}
-release=${2:-"$src/../release/RandomX-Cifra-RXCIFR18-v0.18-linux-x86_64-sem-R3"}
+release=${2:-"$src/../release/RandomX-Cifra-RXCIFR19-v0.19-linux-x86_64-sem-R3"}
 [ ! -e "$release" ] && [ ! -L "$release" ] || { echo "Destino já existe: $release" >&2; exit 1; }
 for f in randomx-cifra librandomx.a librandomx-cifra.a; do
     [ -f "$build/$f" ] || { echo "Artefato ausente: $build/$f; rode make -f Makefile.cifra all." >&2; exit 1; }
 done
-docs='README-GUI.md README-CIFRA.md README-WAV-28.md README-ACESSO.md README-GPU-29.md README-TPM-PCR-30.md README-SNP-CANAL.md README-ENERGIA-17.md protocol.md equacoes-cifra-v0.17.md EQUACOES-WAV-28.md TPM-COUNTER.md SECURITY-MEMORY.md VALIDACAO.md CHANGELOG.md'
+docs='README-GUI.md README-CIFRA.md README-WAV-28.md README-ACESSO.md README-GPU-29.md README-TPM-PCR-30.md README-SNP-CANAL.md README-ENERGIA-17.md protocol.md equacoes-cifra-v0.17.md equacoes-cifra-v0.18.md equacoes-cifra-v0.19.md EQUACOES-RECONCILIACAO.md EQUACOES-WAV-28.md TPM-COUNTER.md SECURITY-MEMORY.md VALIDACAO.md CHANGELOG.md'
 for f in $docs install.sh LICENSE LICENSE-CIFRA sdk-headers.txt; do test -f "$src/$f"; done
 while IFS= read -r h; do test -f "$src/$h"; done < "$src/sdk-headers.txt"
 mkdir -p -- "$(dirname -- "$release")"

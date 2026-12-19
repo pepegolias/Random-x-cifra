@@ -95,11 +95,11 @@ canal facultativo AMD SEV-SNP. Ela **não solicita a reserva R3**. O
 código com R3 fica no [repositório separado](https://github.com/pedrotavaresbj42-gif/Chatgpt-burro-fdp).
 Veja [DEPLOYMENT-DMA.md](DEPLOYMENT-DMA.md).
 
-Novos arquivos do CLI usam [RXCIFR18](equacoes-cifra-v0.18.md), com derivação larga própria e nonces públicos autenticados. O CLI obtém os
+Novos arquivos do CLI usam [RXCIFR19](equacoes-cifra-v0.19.md), com expansão SubBytes na função de rodada, derivação larga própria e nonces públicos autenticados. O CLI obtém os
 dois nonces de 32 bytes numa chamada HTTPS à API csprng.xyz ao cifrar,
 mesmo com `--salt`. Se a API falhar, não grava o arquivo nem o target.
 Para abrir, lê os nonces do arquivo, sem consultar essa API. A sobrescrita
-da RAM continua usando o gerador local. O leitor suporta RXCIFR15/16/17/18
+da RAM continua usando o gerador local. O leitor suporta RXCIFR15/16/17/18/19
 sob as regras de cada formato; não espere que o executável antigo
 abra arquivos novos. As demais exigências da revisão, incluindo
 Shadow Stack CET, topologia de CPU, RAMFS para saídas sensíveis e
@@ -119,5 +119,5 @@ make -f Makefile.cifra qualified-test RXC_TEST_RAMFS=/caminho/ramfs-privado
 ```
 
 O teste real cria arquivos temporários no RAMFS, confere o cabeçalho
-RXCIFR18 de 2.624 bytes, os quatro passes, o padding e a recuperação
+RXCIFR19 de 2.624 bytes, os quatro passes, o padding e a recuperação
 byte por byte. Falha de pré-requisito não conta como teste aprovado.
