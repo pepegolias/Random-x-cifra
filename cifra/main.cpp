@@ -178,40 +178,95 @@ uint64_t epoch_number(const std::string& text,bool allow_zero=false){
     for(char c:text){if(c<'0'||c>'9'||n>(UINT64_MAX-uint64_t(c-'0'))/10)throw std::invalid_argument("Epoca invalida");n=n*10+uint64_t(c-'0');}
     if(!n&&!allow_zero)throw std::invalid_argument("Epoca zero nao permitida");return n;
 }
-rxsecure::Array<uint8_t,32> read_pepper_pipe(const std::string& value,const Check& check={}){
-    check_input(check);
-    uint64_t raw=epoch_number(value,true);if(raw>INT32_MAX)throw std::invalid_argument("Descritor invalido");
-    int fd=int(raw);struct stat st{};
-    if(fstat(fd,&st)||(!S_ISFIFO(st.st_mode)&&!S_ISSOCK(st.st_mode)))
-        throw std::runtime_error("Pepper deve chegar por pipe/socket de um cofre separado, nao arquivo/argv/ambiente");
-    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
-    auto wait_for_input=[&](){
+class PepperPipe {
+    int fd_;
+    const Check& check_;
+    const std::chrono::steady_clock::time_point deadline_;
+public:
+    PepperPipe(const std::string& value,const Check& check,int seconds)
+        : fd_(-1),check_(check),deadline_(std::chrono::steady_clock::now()+std::chrono::seconds(seconds)) {
+        check_input(check_);
+        const auto raw=epoch_number(value,true);
+        if(raw>INT32_MAX)throw std::invalid_argument("Descritor invalido");
+        fd_=int(raw);struct stat st{};
+        if(fstat(fd_,&st)||(!S_ISFIFO(st.st_mode)&&!S_ISSOCK(st.st_mode)))
+            throw std::runtime_error("Pepper deve chegar por pipe/socket, nao arquivo/argv/ambiente");
+    }
+    size_t read(uint8_t* destination,size_t size){
         for(;;){
-            check_input(check);
-            auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
+            check_input(check_);
+            const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline_-std::chrono::steady_clock::now()).count();
             if(stopped||remaining<=0)throw std::runtime_error("Pepper indisponivel");
-            pollfd wait{fd,POLLIN,0};int ready=::poll(&wait,1,int(std::min<int64_t>(remaining,100)));
+            pollfd wait{fd_,POLLIN,0};
+            const int ready=::poll(&wait,1,int(std::min<int64_t>(remaining,100)));
             const int poll_error=errno;
-            check_input(check);
-            if(ready<0&&poll_error==EINTR)continue;
-            if(ready==0)continue;
+            check_input(check_);
+            if(ready==0||(ready<0&&poll_error==EINTR))continue;
             if(ready<0||(wait.revents&(POLLERR|POLLNVAL)))throw std::runtime_error("Pepper indisponivel");
-            return;
+            const ssize_t n=::read(fd_,destination,size);
+            const int read_error=errno;
+            check_input(check_);
+            if(n<0&&(read_error==EINTR||read_error==EAGAIN||read_error==EWOULDBLOCK))continue;
+            if(n<0)throw std::runtime_error("Pepper indisponivel");
+            return size_t(n);
         }
-    };
+    }
+};
+
+rxsecure::Array<uint8_t,32> read_pepper_pipe(const std::string& value,const Check& check={}){
+    PepperPipe input(value,check,30);
     rxsecure::Array<uint8_t,32> pepper;size_t done=0;
     while(done<pepper.size()){
-        wait_for_input();
-        ssize_t n=::read(fd,pepper.data()+done,pepper.size()-done);
-        const int read_error=errno;
-        check_input(check);
-        if(n<0&&read_error==EINTR)continue;if(n<=0)throw std::runtime_error("Pepper deve conter 32 bytes");done+=size_t(n);
+        const size_t n=input.read(pepper.data()+done,pepper.size()-done);
+        if(!n)throw std::runtime_error("Pepper deve conter 32 bytes");
+        done+=n;
     }
-    wait_for_input();rxsecure::Array<uint8_t,1> extra;ssize_t trailing;
-    do{check_input(check);trailing=::read(fd,extra.data(),1);}while(trailing<0&&errno==EINTR&&!stopped);
-    check_input(check);
-    if(stopped||trailing!=0){throw std::runtime_error("Pepper deve conter exatamente 32 bytes e EOF");}
+    rxsecure::Array<uint8_t,1> extra;
+    if(input.read(extra.data(),extra.size())!=0)
+        throw std::runtime_error("Pepper deve conter exatamente 32 bytes e EOF");
     return pepper;
+}
+
+// Pinentry sends one 64-hex data line for GETPIN. Read it inside the protected
+// backend, not in Tk, and never include a received line in an error or a log.
+rxsecure::Array<uint8_t,32> read_pepper_pinentry(const std::string& value,const Check& check={}){
+    PepperPipe input(value,check,120);
+    rxsecure::Array<uint8_t,32> pepper;
+    rxsecure::Array<uint8_t,512> line;
+    size_t size=0,total=0;
+    bool received=false,accepted=false;
+    const auto invalid=[](){return std::runtime_error("Pepper cancelado ou invalido; informe 64 digitos hexadecimais");};
+    const auto digit=[](uint8_t c)->int {
+        if(c>='0'&&c<='9')return c-'0';
+        if(c>='a'&&c<='f')return c-'a'+10;
+        if(c>='A'&&c<='F')return c-'A'+10;
+        return -1;
+    };
+    while(size<line.size()&&total<4096){
+        if(!input.read(line.data()+size,1)){
+            if(size==0&&received&&accepted)return pepper;
+            break;
+        }
+        ++total;
+        if(line[size]!='\n'){++size;continue;}
+        if(size>=2&&line[0]=='D'&&line[1]==' '){
+            if(received||size!=2+2*pepper.size())throw invalid();
+            for(size_t i=0;i<pepper.size();++i){
+                const int hi=digit(line[2+2*i]),lo=digit(line[3+2*i]);
+                if(hi<0||lo<0)throw invalid();
+                pepper[i]=uint8_t(16*hi+lo);
+            }
+            received=true;
+        }else if(size>=2&&line[0]=='O'&&line[1]=='K'&&(size==2||line[2]==' ')){
+            if(received)accepted=true;
+        }else if(!(size>=2&&line[0]=='S'&&line[1]==' ')){
+            throw invalid();
+        }
+        rx_secure_wipe(line.data(),line.size());
+        size=0;
+    }
+    throw invalid();
 }
 constexpr char CLI_VERSION[]="v0.19";
 void help(){std::cout<<"RandomX-Cifra | cifra "<<CLI_VERSION<<R"( | Linux x86-64
@@ -430,13 +485,18 @@ static int run_main(int argc,char** argv){
             policy_file.publish();policy_file.retain();std::cout<<"Politica assinada criada.\n";return 0;
         }
         if(command=="security-init"){
-            args.allow({"--authority-public","--policy","--pepper-fd"},false);
+            args.allow({"--authority-public","--policy","--pepper-fd","--pepper-pinentry-fd"},false);
+            const bool direct=args.has("--pepper-pinentry-fd");
+            if(direct==args.has("--pepper-fd"))
+                throw std::invalid_argument("Informe uma unica origem do pepper por descritor");
             rxplatform::DmaWatch output_watch;
             auto output_check=[&](){if(stopped)throw std::runtime_error("Operacao interrompida");output_watch.check();};
             output_check();
             rxsecure::Array<uint8_t,32> pub;read_secret(args.get("--authority-public"),pub,"A chave publica",output_check);
             auto policy=cifra::Policy::parse(read_file(args.get("--policy"),cifra::POLICY_SIZE,output_check));
-            auto pepper=read_pepper_pipe(args.get("--pepper-fd"),output_check);output_check();cifra::provision(pub,policy,pepper);
+            auto pepper=direct?read_pepper_pinentry(args.get("--pepper-pinentry-fd"),output_check)
+                              :read_pepper_pipe(args.get("--pepper-fd"),output_check);
+            output_check();cifra::provision(pub,policy,pepper);
             std::cout<<"Pepper e politica provisionados no kernel. Preserve o pepper no cofre separado para reprovisionar apos reboot.\n";return 0;
         }
         if(command=="policy-advance"){
