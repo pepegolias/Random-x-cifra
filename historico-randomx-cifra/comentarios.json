@@ -1,0 +1,1028 @@
+[
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/14#issuecomment-7677450106",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/14",
+    "id": 7677450106,
+    "created_at": "2026-12-13T18:05:24Z",
+    "updated_at": "2026-12-13T18:05:24Z",
+    "body": "Revalidação da `main` em `900dd90d91f7` (Linux x86-64). A lista `sdk-headers.txt` agora traz `dma_watch.hpp` e `argon2id_hash.hpp`. Ao copiar apenas os arquivos do manifesto para um diretório de inclusão vazio e verificar separadamente `cifra.hpp` e `wide_state.hpp` com `g++ -std=c++11 -fsyntax-only`, ambos falham em `secure_memory.hpp:3`. Falta `direct_syscalls.h`. O critério de aceitação continua sendo compilar os dois consumidores usando apenas os cabeçalhos distribuídos.",
+    "author": "pepegolias"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/9#issuecomment-7677463608",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/9",
+    "id": 7677463608,
+    "created_at": "2026-12-13T18:06:05Z",
+    "updated_at": "2026-12-13T18:06:05Z",
+    "body": "Revalidação da `main` em `900dd90d91f7` (Linux x86-64). O binário `security-v11-tests` compilado pelo `Makefile.cifra` voltou a aceitar `grupo-inexistente` com código 0 e `PASS: 0 checks`. Os grupos de controle `all` e `pool` executaram 119 e 6 verificações com sucesso. O executor deve sinalizar erro quando não houver grupo correspondente.",
+    "author": "pepegolias"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/20#issuecomment-7677465922",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/20",
+    "id": 7677465922,
+    "created_at": "2026-12-13T18:06:13Z",
+    "updated_at": "2026-12-13T18:06:13Z",
+    "body": "Revalidação da `main` em `900dd90d91f7` (Linux x86-64). O executável compilado informa v0.17 e RXCIFR17. `python3 tests/cifra/release_smoke.py --build <diretório>` terminou com código 1 em `release_smoke.py:12`, na primeira asserção de versão, que ainda exige 10.1.0 e RXCIFR10. Nenhuma etapa posterior dessa suíte foi executada.",
+    "author": "pepegolias"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/19#issuecomment-7677469091",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/19",
+    "id": 7677469091,
+    "created_at": "2026-12-13T18:06:23Z",
+    "updated_at": "2026-12-13T18:06:23Z",
+    "body": "Revalidação da `main` em `900dd90d91f7` (Linux x86-64). A regra da fixture agora usa `STATIC_CRYPTO_LIBS` no Makefile. Entretanto, `tests/cifra/entropy.py:92` ainda exige 10.1.0 e RXCIFR10. O executável produzido nesta revisão informa v0.17 e RXCIFR17. Verifiquei a divergência da versão, sem executar a suíte de entropia.",
+    "author": "pepegolias"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/17#issuecomment-7677475437",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/17",
+    "id": 7677475437,
+    "created_at": "2026-12-13T18:06:42Z",
+    "updated_at": "2026-12-13T18:06:42Z",
+    "body": "Revalidação da `main` em `900dd90d91f7` (Linux x86-64). O alvo `gate-dma-tests` ainda falhou na ligação, agora por referências a `__real_rx_salt_read_entropy` e `__wrap_rx_direct_getrandom`. O Make indicou `Makefile.cifra:339`. A compilação da CLI e do executor `security-v11-tests` passou em separado. O teste do gate ficou sem execução.",
+    "author": "pepegolias"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/10#issuecomment-7677476918",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/10",
+    "id": 7677476918,
+    "created_at": "2026-12-13T18:06:48Z",
+    "updated_at": "2026-12-13T18:06:48Z",
+    "body": "Revalidação da `main` em `900dd90d91f7` (Linux x86-64). `make -n -f Makefile.cifra test` seleciona `all`, `pool` e o teste de entrada do pepper. `tests/cifra/security_v11.cpp:345–358` não registra um grupo WAV nesta revisão. O grupo `all` passou 119 verificações. Isso não comprova cobertura de recuperação WAV.",
+    "author": "pepegolias"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/18#issuecomment-7677478912",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/18",
+    "id": 7677478912,
+    "created_at": "2026-12-13T18:06:55Z",
+    "updated_at": "2026-12-13T18:06:55Z",
+    "body": "Revalidação da `main` em `900dd90d91f7` (Linux x86-64). `Makefile.cifra:125–128` continua sem declarar `cifra-test-driver` como dependência dos alvos `hardening-test` e `partition-test`. O primeiro ainda passa esse caminho ao script e o segundo usa `tests/cifra/partition.py:37`. Conferência do grafo de build, sem execução dos dois alvos.",
+    "author": "pepegolias"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/16#issuecomment-7677500898",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/16",
+    "id": 7677500898,
+    "created_at": "2026-12-13T18:08:15Z",
+    "updated_at": "2026-12-13T18:08:15Z",
+    "body": "Revalidação da `main` em `900dd90d91f7` (Linux x86-64). A falha ocorre antes da ligação nesta revisão. Tanto o Make quanto o CMake 3.31.10 em Release encerraram `cifra-dependency-tests` com código 2. Em `tests/cifra/dependency.cpp:18–19`, as chamadas a `target_commitment` e `cipher_keys` fornecem argumentos insuficientes. Nenhum vetor desse alvo foi executado.",
+    "author": "pepegolias"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/15#issuecomment-7677502470",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/15",
+    "id": 7677502470,
+    "created_at": "2026-12-13T18:08:21Z",
+    "updated_at": "2026-12-13T18:08:21Z",
+    "body": "Revalidação da `main` em `900dd90d91f7` (Linux x86-64). Após configurar do zero com CMake 3.31.10 em Release e a extensão da cifra habilitada por padrão, `ctest --test-dir <build> -N` informou `Total Tests: 0`. A suíte executada diretamente pelo Make funciona em separado. O grupo `all` passou 119 verificações e `pool` passou 6.",
+    "author": "pepegolias"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/14#issuecomment-7862097216",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/14",
+    "id": 7862097216,
+    "created_at": "2026-12-19T06:09:14Z",
+    "updated_at": "2026-12-19T06:09:14Z",
+    "body": "Conferência no RXCIFR19 sem R3: `package-local.sh` copia os cabeçalhos listados no [manifesto do SDK](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/sdk-headers.txt), que ainda não inclui `direct_syscalls.h`. O [cabeçalho exportado](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/src/secure_memory.hpp#L1-L4) o inclui diretamente. Isso é evidência no código, não uma compilação nova com o SDK instalado. A verificação isolada é compilar um consumidor usando apenas os cabeçalhos do pacote.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/18#issuecomment-7862097703",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/18",
+    "id": 7862097703,
+    "created_at": "2026-12-19T06:09:16Z",
+    "updated_at": "2026-12-19T06:09:16Z",
+    "body": "Conferência no RXCIFR19 sem R3: [os dois alvos](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/Makefile.cifra#L131-L134) ainda não declaram `cifra-test-driver` como pré-requisito. O hardening recebe esse caminho e [o partition executa o binário](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/tests/cifra/partition.py#L35-L44). Não rerodei os alvos isoladamente em uma árvore limpa; o grupo offline padrão não demonstra que esses alvos montam todas as suas dependências.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/32#issuecomment-7862098186",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/32",
+    "id": 7862098186,
+    "created_at": "2026-12-19T06:09:18Z",
+    "updated_at": "2026-12-19T06:09:18Z",
+    "body": "Rastreabilidade após a reescrita de mensagens: a `main` passou de [`de3c7d2`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/de3c7d256cbcafbdf5ea1e159d4e2bb47188f200e321be24ced384f4f25d83d7) para [`f441e92`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f) com a mesma árvore de arquivos. O [CI pós-merge](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233) passou no SHA original. A reescrita verificou a igualdade dos arquivos, mas não rodou novamente o CI da cifra.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/26#issuecomment-7862098565",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/26",
+    "id": 7862098565,
+    "created_at": "2026-12-19T06:09:20Z",
+    "updated_at": "2026-12-19T06:09:20Z",
+    "body": "Para rastreabilidade: o [PR #27](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/27) substituiu esta abordagem e integrou a versão reconciliada sem R3 na `main`, incluindo #29 e #30. Não é necessário mesclar este PR antigo por cima da versão atual.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/1#issuecomment-7862299922",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/1",
+    "id": 7862299922,
+    "created_at": "2026-12-19T06:22:58Z",
+    "updated_at": "2026-12-19T06:22:58Z",
+    "body": "Decisão de formato: este é o PR que substituiu a codificação aritmética da proposta #28 pelo transporte em WAV PCM. A opção `seal --cover-wav` seleciona o transporte; gerar o contêiner nativo continua sendo possível.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/2#issuecomment-7862300331",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/2",
+    "id": 7862300331,
+    "created_at": "2026-12-19T06:23:00Z",
+    "updated_at": "2026-12-19T06:23:00Z",
+    "body": "Escopo: este PR formaliza os transcritos do ramo reconciliado. A descrição registra os vínculos de sessão, tempo e recibo SNP; não é uma alteração do binário nem uma qualificação de hardware.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/1#issuecomment-7862300722",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/1",
+    "id": 7862300722,
+    "created_at": "2026-12-19T06:23:02Z",
+    "updated_at": "2026-12-19T06:23:02Z",
+    "body": "Rastreabilidade: o WAV entrou no histórico em [`ab19778`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/ab19778288dd251a904404113adb6c966b8ed336d6919909f04e086839e5251a). Para RXCIFR19, há cobertura posterior de encapsulamento e recuperação em [dependency.cpp](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/tests/cifra/dependency.cpp#L78-L85); essa fixture não é uma aferição da imperceptibilidade do áudio.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/2#issuecomment-7862300917",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/2",
+    "id": 7862300917,
+    "created_at": "2026-12-19T06:23:03Z",
+    "updated_at": "2026-12-19T06:23:03Z",
+    "body": "Referência histórica: o GitHub registra o merge documental em [`58acc5b`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/58acc5ba9d2efe60ec30e61dc2b2db4c1d5d327658ec979d85776719956c03c5). Para identificar qual protocolo o binário atual escreve, a referência do RXCIFR19 sem R3 é [protocol.md](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/protocol.md), não só as equações desse ramo antigo.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/6#issuecomment-7862301049",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/6",
+    "id": 7862301049,
+    "created_at": "2026-12-19T06:23:04Z",
+    "updated_at": "2026-12-19T06:23:04Z",
+    "body": "O [PR #22](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/22) acrescentou CI, mas seu escopo excluiu mudar regras de branch. Ter uma execução verde não é o mesmo que exigir CI verde antes de aceitar um merge.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/5#issuecomment-7862301957",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/5",
+    "id": 7862301957,
+    "created_at": "2026-12-19T06:23:08Z",
+    "updated_at": "2026-12-19T06:23:08Z",
+    "body": "Escopo do achado: o HTTP 403 foi sobre alertas do Dependabot na data da revisão; não era uma falha de compilação ou de desencriptação.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/6#issuecomment-7862302024",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/6",
+    "id": 7862302024,
+    "created_at": "2026-12-19T06:23:08Z",
+    "updated_at": "2026-12-19T06:23:08Z",
+    "body": "O fluxo de aprovação obrigatório é uma decisão de configuração do repositório, separada de qualquer mudança nas equações ou no binário. Fechar esta issue não é evidência de que essa regra passou a ser obrigatória.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/3#issuecomment-7862302421",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/3",
+    "id": 7862302421,
+    "created_at": "2026-12-19T06:23:10Z",
+    "updated_at": "2026-12-19T06:23:10Z",
+    "body": "Mudança documental: as equações passaram a registrar os pares de relógio COARSE/RAW já utilizados no código. O PR não adicionou novos relógios ao runtime.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/5#issuecomment-7862302596",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/5",
+    "id": 7862302596,
+    "created_at": "2026-12-19T06:23:11Z",
+    "updated_at": "2026-12-19T06:23:11Z",
+    "body": "A ativação posterior dos alertas foi relatada pelo mantenedor. Não verifiquei a configuração autenticada do [painel do Dependabot](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/security/dependabot) nesta revisão.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/4#issuecomment-7862302895",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/4",
+    "id": 7862302895,
+    "created_at": "2026-12-19T06:23:12Z",
+    "updated_at": "2026-12-19T06:23:12Z",
+    "body": "O HTTP 403 citado aqui descreve a configuração na data da revisão. Não serve, sozinho, para saber se o controle continua desativado após a execução de análise de código relatada posteriormente.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/3#issuecomment-7862303246",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/3",
+    "id": 7862303246,
+    "created_at": "2026-12-19T06:23:14Z",
+    "updated_at": "2026-12-19T06:23:14Z",
+    "body": "Evidência registrada no PR: 63 verificações de `salt-clock-test` na revisão histórica. O resultado diz respeito ao teste do salt, não à qualificação de TPM ou DMA.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/4#issuecomment-7862303342",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/4",
+    "id": 7862303342,
+    "created_at": "2026-12-19T06:23:14Z",
+    "updated_at": "2026-12-19T06:23:14Z",
+    "body": "Para separar os dois controles: o [workflow Cifra checks](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/.github/workflows/cifra-checks.yml) é CI de build e regressão. Sua aprovação não comprova que Code Scanning está habilitado; isso é verificado no [painel de Code Scanning](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/security/code-scanning).",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/10#issuecomment-7862303750",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/10",
+    "id": 7862303750,
+    "created_at": "2026-12-19T06:23:16Z",
+    "updated_at": "2026-12-19T06:23:16Z",
+    "body": "Escopo: esta issue é sobre a cobertura do alvo padrão, não sobre falha na implementação do transporte WAV. A existência de um teste WAV separado não resolve a cobertura do alvo padrão.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/9#issuecomment-7862304548",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/9",
+    "id": 7862304548,
+    "created_at": "2026-12-19T06:23:20Z",
+    "updated_at": "2026-12-19T06:23:20Z",
+    "body": "Causa da aprovação falsa: o executor antigo chegava ao final mesmo com zero verificações selecionadas. Não era um teste que havia rodado e passado.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/12#issuecomment-7862304950",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/12",
+    "id": 7862304950,
+    "created_at": "2026-12-19T06:23:22Z",
+    "updated_at": "2026-12-19T06:23:22Z",
+    "body": "A diferença de diretório foi eliminada no código atual: o [empacotador](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/package-local.sh#L5-L11) usa `build-cifra` por padrão e exige só a CLI e as duas bibliotecas do build para iniciar.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/7#issuecomment-7862305461",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/7",
+    "id": 7862305461,
+    "created_at": "2026-12-19T06:23:24Z",
+    "updated_at": "2026-12-19T06:23:24Z",
+    "body": "Correção histórica: o [PR #22](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/22) acrescentou workflow para build e testes. O estado “zero workflows” descrito na issue era da revisão anterior.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/12#issuecomment-7862305777",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/12",
+    "id": 7862305777,
+    "created_at": "2026-12-19T06:23:26Z",
+    "updated_at": "2026-12-19T06:23:26Z",
+    "body": "O [manifesto de distribuição](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/package-local.sh#L31-L46) usa arquivos permitidos e gera SHA256SUMS na montagem. Logs locais não são insumos obrigatórios; isto é conferência do script, não uma montagem nova.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/11#issuecomment-7862305945",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/11",
+    "id": 7862305945,
+    "created_at": "2026-12-19T06:23:27Z",
+    "updated_at": "2026-12-19T06:23:27Z",
+    "body": "Correção conferida no código: a lista de fontes CMake inclui [`cifra/wav_envelope.cpp`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/CMakeLists.txt#L449-L454). O link anterior falhava porque a CLI chamava funções desse arquivo sem vinculá-lo.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/8#issuecomment-7862306414",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/8",
+    "id": 7862306414,
+    "created_at": "2026-12-19T06:23:29Z",
+    "updated_at": "2026-12-19T06:23:29Z",
+    "body": "Decisão de integração: o [PR #23](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/23) traz o provedor da linha R3, mas não foi incorporado à main sem R3. As duas variantes foram mantidas separadas.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/7#issuecomment-7862306458",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/7",
+    "id": 7862306458,
+    "created_at": "2026-12-19T06:23:29Z",
+    "updated_at": "2026-12-19T06:23:29Z",
+    "body": "Validação posterior: o [CI pós-merge do RXCIFR19](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233) passou em `de3c7d2`. A reescrita de mensagens preservou os arquivos, mas não criou outro resultado de CI no SHA reescrito.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/8#issuecomment-7862307113",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/8",
+    "id": 7862307113,
+    "created_at": "2026-12-19T06:23:32Z",
+    "updated_at": "2026-12-19T06:23:32Z",
+    "body": "Limite de validação: os testes sintéticos citados no #23 verificam caminho e recusas. Não substituem uma demonstração em hardware do contrato de exclusão de DMA.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/10#issuecomment-7862307156",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/10",
+    "id": 7862307156,
+    "created_at": "2026-12-19T06:23:33Z",
+    "updated_at": "2026-12-19T06:23:33Z",
+    "body": "O [dependency-test da linha atual](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/tests/cifra/dependency.cpp#L67-L85) exercita transporte WAV de uma fixture. Isso acrescenta evidência no CI, mas não demonstra que o mesmo conjunto faz parte de `make test` ou do grupo `all`.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/11#issuecomment-7862307174",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/11",
+    "id": 7862307174,
+    "created_at": "2026-12-19T06:23:33Z",
+    "updated_at": "2026-12-19T06:23:33Z",
+    "body": "Resultado observado: os builds CMake estático e compartilhado passaram no [CI de `de3c7d2`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233). Esse resultado demonstra o build; não qualifica a execução em host de produção.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/9#issuecomment-7862307702",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/9",
+    "id": 7862307702,
+    "created_at": "2026-12-19T06:23:35Z",
+    "updated_at": "2026-12-19T06:23:35Z",
+    "body": "Regressão atual: [selector-test](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/Makefile.cifra#L121-L122) agora exige que o grupo inválido falhe e confira o diagnóstico. Esse alvo passou no [CI de `de3c7d2`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233).",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/13#issuecomment-7862308191",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/13",
+    "id": 7862308191,
+    "created_at": "2026-12-19T06:23:37Z",
+    "updated_at": "2026-12-19T06:23:37Z",
+    "body": "Causa original: o empacotador e o instalador procuravam versões diferentes do documento de equações. Isso explica a cópia parcial, sem atribuir a falha ao binário.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/16#issuecomment-7862308922",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/16",
+    "id": 7862308922,
+    "created_at": "2026-12-19T06:23:41Z",
+    "updated_at": "2026-12-19T06:23:41Z",
+    "body": "Caminho Make: [a regra atual](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/Makefile.cifra#L116-L120) vincula `librandomx-cifra` e `libcrypto`, e o `dependency-test` passou no [CI](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233).",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/18#issuecomment-7862309366",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/18",
+    "id": 7862309366,
+    "created_at": "2026-12-19T06:23:43Z",
+    "updated_at": "2026-12-19T06:23:43Z",
+    "body": "O grupo [`offline-test`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/Makefile.cifra#L131-L137) não chama `partition-test` nem `hardening-test`. Por isso o verde desse grupo não valida os dois alvos isolados mencionados nesta issue.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/17#issuecomment-7862310820",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/17",
+    "id": 7862310820,
+    "created_at": "2026-12-19T06:23:50Z",
+    "updated_at": "2026-12-19T06:23:50Z",
+    "body": "Ponto verificado por leitura: [a receita atual de `gate-dma-tests`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/Makefile.cifra#L348-L353) ainda não lista explicitamente o wrapper de `physical_cpus` citado na reprodução antiga.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/15#issuecomment-7862311337",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/15",
+    "id": 7862311337,
+    "created_at": "2026-12-19T06:23:52Z",
+    "updated_at": "2026-12-19T06:23:52Z",
+    "body": "A execução direta de um binário de teste e a descoberta via CTest são coisas distintas. O verde de compilação CMake no [CI atual](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/.github/workflows/cifra-checks.yml#L52-L58) não demonstra cobertura pelo CTest.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/17#issuecomment-7862311654",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/17",
+    "id": 7862311654,
+    "created_at": "2026-12-19T06:23:54Z",
+    "updated_at": "2026-12-19T06:23:54Z",
+    "body": "Estado de teste: eu não reproduzi esse link na árvore atual. O teste do gate em outra suíte não basta para afirmar que o alvo autônomo `gate-dma-test` foi corrigido.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/14#issuecomment-7862312223",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/14",
+    "id": 7862312223,
+    "created_at": "2026-12-19T06:23:56Z",
+    "updated_at": "2026-12-19T06:23:56Z",
+    "body": "Os dois cabeçalhos ausentes na reprodução original, `dma_watch.hpp` e `argon2id_hash.hpp`, aparecem hoje no [manifesto do SDK](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/sdk-headers.txt). Isso é separado da dependência transitiva `direct_syscalls.h` apontada no comentário anterior.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/15#issuecomment-7862312513",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/15",
+    "id": 7862312513,
+    "created_at": "2026-12-19T06:23:58Z",
+    "updated_at": "2026-12-19T06:23:58Z",
+    "body": "Para verificar o fechamento deste caso é preciso listar os testes com `ctest -N` em builds limpos estático e compartilhado. Não fiz essa execução aqui e não trato o fechamento como evidência de registro.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/13#issuecomment-7862312783",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/13",
+    "id": 7862312783,
+    "created_at": "2026-12-19T06:23:59Z",
+    "updated_at": "2026-12-19T06:23:59Z",
+    "body": "O [empacotador](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/package-local.sh#L7-L14) e o [instalador](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/install.sh#L10-L18) agora têm a mesma lista de documentos, inclusive v0.19. Conferi os manifestos; não executei uma nova instalação.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/16#issuecomment-7862313241",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/16",
+    "id": 7862313241,
+    "created_at": "2026-12-19T06:24:02Z",
+    "updated_at": "2026-12-19T06:24:02Z",
+    "body": "Caminho CMake: [o alvo explícito](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/CMakeLists.txt#L525-L531) tem `EXCLUDE_FROM_ALL`. O build CMake padrão passar não prova que esse alvo específico linkou; não fiz uma execução isolada nesta revisão.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/21#issuecomment-7862313811",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/21",
+    "id": 7862313811,
+    "created_at": "2026-12-19T06:24:05Z",
+    "updated_at": "2026-12-19T06:24:05Z",
+    "body": "Identificação do binário: o [smoke test](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/tests/cifra/release_smoke.py#L14-L25) verifica `v0.19/RXCIFR19` em `--version` e `RXCIFR19` em `--help`; passou em [`de3c7d2`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233).",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/19#issuecomment-7862314227",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/19",
+    "id": 7862314227,
+    "created_at": "2026-12-19T06:24:07Z",
+    "updated_at": "2026-12-19T06:24:07Z",
+    "body": "Parte de formato: [entropy.py](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/tests/cifra/entropy.py#L15-L23) agora espera `RXCIFR19`, não `RXCIFR10`.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/24#issuecomment-7862314664",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/24",
+    "id": 7862314664,
+    "created_at": "2026-12-19T06:24:09Z",
+    "updated_at": "2026-12-19T06:24:09Z",
+    "body": "Integração confirmada: a alteração AVX2 entrou em [`fe2f0ef`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/fe2f0ef547cbed843cf297e1142dbd63ef4ad61be11506ed21ee2628538ad073). A versão atual preserva o conteúdo dessa correção; os SHAs mudaram na reescrita posterior das mensagens.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/22#issuecomment-7862315036",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/22",
+    "id": 7862315036,
+    "created_at": "2026-12-19T06:24:11Z",
+    "updated_at": "2026-12-19T06:24:11Z",
+    "body": "Integração histórica: este lote entrou em [`abfaccc`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/abfaccc28f42243d8cf384d63ed7410f9e57abbf23c3d648eab87daed946315c). O registro do PR cobre mudanças de build, testes e distribuição, sem alterar regras do GitHub do repositório.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/23#issuecomment-7862315507",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/23",
+    "id": 7862315507,
+    "created_at": "2026-12-19T06:24:13Z",
+    "updated_at": "2026-12-19T06:24:13Z",
+    "body": "Disposição de integração: o PR permanece aberto e não foi mesclado na main pública sem R3. Isso mantém o requisito de kernel da linha R3 fora da variante genérica.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/24#issuecomment-7862315439",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/24",
+    "id": 7862315439,
+    "created_at": "2026-12-19T06:24:13Z",
+    "updated_at": "2026-12-19T06:24:13Z",
+    "body": "Evidência de CI: o [run pós-merge do #24](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/49580978139) passou. Trata-se de validação de código e regressão, não de teste de produção.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/22#issuecomment-7862315884",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/22",
+    "id": 7862315884,
+    "created_at": "2026-12-19T06:24:15Z",
+    "updated_at": "2026-12-19T06:24:15Z",
+    "body": "As regressões que tiveram evidência posterior podem ser rastreadas separadamente: #9 tem teste de grupo inválido; #11 tem build CMake posterior; #14 e #18 têm verificações de fonte que ainda apontam lacunas. O merge do lote inteiro não prova o estado atual de cada alvo.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/20#issuecomment-7862316050",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/20",
+    "id": 7862316050,
+    "created_at": "2026-12-19T06:24:16Z",
+    "updated_at": "2026-12-19T06:24:16Z",
+    "body": "O primeiro bloqueio antigo foi corrigido no smoke: o [teste atual](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/tests/cifra/release_smoke.py#L14-L26) espera `v0.19/RXCIFR19` e passou no [CI](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233).",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/23#issuecomment-7862316335",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/23",
+    "id": 7862316335,
+    "created_at": "2026-12-19T06:24:17Z",
+    "updated_at": "2026-12-19T06:24:17Z",
+    "body": "Qualificação: as recusas sintéticas documentadas aqui testam o comportamento previsto sem provedor admitido. A proteção física em hardware ainda é uma validação separada.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/20#issuecomment-7862316583",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/20",
+    "id": 7862316583,
+    "created_at": "2026-12-19T06:24:18Z",
+    "updated_at": "2026-12-19T06:24:18Z",
+    "body": "A aceitação real ficou separada em [pipeline.py](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/tests/cifra/pipeline.py), que verifica cabeçalho RXCIFR19. Atualizar as asserções não comprova uma execução do pipeline em host qualificado.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/21#issuecomment-7862316593",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/21",
+    "id": 7862316593,
+    "created_at": "2026-12-19T06:24:18Z",
+    "updated_at": "2026-12-19T06:24:18Z",
+    "body": "Identificação do arquivo: [`info`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/cifra/main.cpp#L737-L740) mostra a versão do contêiner inspecionado e distingue v0.19, v0.18 e legados. Isso não indica que outro binário está instalado.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/19#issuecomment-7862316967",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/19",
+    "id": 7862316967,
+    "created_at": "2026-12-19T06:24:20Z",
+    "updated_at": "2026-12-19T06:24:20Z",
+    "body": "Parte de validação: o [CI de `de3c7d2`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233) executou `entropy-test` com sucesso. Ele usa respostas simuladas para o CSPRNG remoto; isso não confirma a API externa em produção.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/28#issuecomment-7862317412",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/28",
+    "id": 7862317412,
+    "created_at": "2026-12-19T06:24:22Z",
+    "updated_at": "2026-12-19T06:24:22Z",
+    "body": "Escopo: a sonda verifica resultados de vetores públicos e o perfil de execução. O verificador não muda a tensão ou configura o firmware do host.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/27#issuecomment-7862318235",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/27",
+    "id": 7862318235,
+    "created_at": "2026-12-19T06:24:26Z",
+    "updated_at": "2026-12-19T06:24:26Z",
+    "body": "Integração histórica: o GitHub registra o merge em [`1a17356`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/1a1735679722de9277d453c03a599868cae37560a16daee769084c8af361396e). O RXCIFR17 era o formato de escrita da base reconciliada nesse ponto, não o formato atual.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/28#issuecomment-7862318271",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/28",
+    "id": 7862318271,
+    "created_at": "2026-12-19T06:24:27Z",
+    "updated_at": "2026-12-19T06:24:27Z",
+    "body": "Evidência posterior: o [CI de `de3c7d2`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233) inclui `argon2-alu-check-test`. Isso testa o caminho de software, não atesta a trava de tensão em uma máquina real.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/25#issuecomment-7862318836",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/25",
+    "id": 7862318836,
+    "created_at": "2026-12-19T06:24:29Z",
+    "updated_at": "2026-12-19T06:24:29Z",
+    "body": "Integração histórica: este PR entrou em [`0ca0992`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/0ca0992a6214d543586ec4f1ce60d33c7417f1b026e850f425ba1acc75ec41bd) para a variante sem R3. O RXCIFR15 citado na descrição era o formato de escrita daquele ponto.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/27#issuecomment-7862318896",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/27",
+    "id": 7862318896,
+    "created_at": "2026-12-19T06:24:29Z",
+    "updated_at": "2026-12-19T06:24:29Z",
+    "body": "Limite da validação: o registro do PR fala em fixtures de software. Não equivale a qualificar o hardware do host nem traz a reserva física R3 para a variante pública.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/29#issuecomment-7862319336",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/29",
+    "id": 7862319336,
+    "created_at": "2026-12-19T06:24:32Z",
+    "updated_at": "2026-12-19T06:24:32Z",
+    "body": "Escopo operacional: o filtro trata SIGTRAP externo no caminho protegido. Não transforma SIGSTOP em sinal mascarável e não substitui a política de SELinux.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/25#issuecomment-7862319413",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/25",
+    "id": 7862319413,
+    "created_at": "2026-12-19T06:24:32Z",
+    "updated_at": "2026-12-19T06:24:32Z",
+    "body": "A documentação do RXCIFR19 está em [protocol.md](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/protocol.md). Isso é distinto da validação de abertura da janela gráfica ou suspensão em hardware, que o PR não registrou.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/26#issuecomment-7862320088",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/26",
+    "id": 7862320088,
+    "created_at": "2026-12-19T06:24:35Z",
+    "updated_at": "2026-12-19T06:24:35Z",
+    "body": "Causa da substituição: a integração posterior no #27 usa Debian 13 para compatibilidade com a API ML-KEM do OpenSSL. Isso é separado do estado do #26, que segue aberto sem merge.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/29#issuecomment-7862320124",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/29",
+    "id": 7862320124,
+    "created_at": "2026-12-19T06:24:35Z",
+    "updated_at": "2026-12-19T06:24:35Z",
+    "body": "Evidência posterior: o [workflow de `de3c7d2`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50448742233) inclui o alvo `trap-guard-test` e passou. Isso não é nova qualificação de host físico.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/30#issuecomment-7862321640",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/30",
+    "id": 7862321640,
+    "created_at": "2026-12-19T06:24:42Z",
+    "updated_at": "2026-12-19T06:24:42Z",
+    "body": "O GitHub registra o merge em [`f0c7079`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/f0c7079b88cee76cb757eafa19e61179c5a1f4dc8d80f015b52c78b3d53212c4). Foi um ajuste de identificação, documentação e cobertura de testes do RXCIFR17, não uma troca de formato no protocolo daquele PR.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/30#issuecomment-7862322160",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/30",
+    "id": 7862322160,
+    "created_at": "2026-12-19T06:24:45Z",
+    "updated_at": "2026-12-19T06:24:45Z",
+    "body": "Os smoke tests e fixtures que passaram nesse lote não são o `seal → unlock` da CLI de produção. O teste de produção ficou separado justamente por depender de host provisionado.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/32#issuecomment-7862322864",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/32",
+    "id": 7862322864,
+    "created_at": "2026-12-19T06:24:48Z",
+    "updated_at": "2026-12-19T06:24:48Z",
+    "body": "Compatibilidade nesta mudança: a seleção do formato de escrita passa a RXCIFR19, enquanto os leitores dos contêineres RXCIFR15–18 continuam previstos. O [protocolo atual](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/f441e92e724b1205758fc9c9e90abf2d5cdbc0e6dabadf0210f6a532ceadec1f/protocol.md) aponta a documentação da versão escrita.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/31#issuecomment-7862323309",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/31",
+    "id": 7862323309,
+    "created_at": "2026-12-19T06:24:50Z",
+    "updated_at": "2026-12-19T06:24:50Z",
+    "body": "Integração histórica: RXCIFR18 entrou em [`e8942f1`](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/e8942f1cfce833be8c6c38f85f39e496209f3c7c1c224ef08c8ba98e0371679b) preservando a leitura dos formatos anteriores. A escrita padrão passou depois para RXCIFR19 com o #32.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/32#issuecomment-7862323400",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/32",
+    "id": 7862323400,
+    "created_at": "2026-12-19T06:24:51Z",
+    "updated_at": "2026-12-19T06:24:51Z",
+    "body": "Limite dos testes registrados: o teste da expansão em software e AES-NI e as fixtures de Feistel/CTR/WAV exercitam comportamento funcional. Não houve execução de `seal → unlock` em host qualificado neste PR.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/31#issuecomment-7862323904",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/31",
+    "id": 7862323904,
+    "created_at": "2026-12-19T06:24:53Z",
+    "updated_at": "2026-12-19T06:24:53Z",
+    "body": "A decisão sobre nonces é separada da derivação: são campos públicos e autenticados no formato. A aprovação dos testes com respostas simuladas não valida a disponibilidade ou a resposta da API real.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/33#issuecomment-7870476658",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/33",
+    "id": 7870476658,
+    "created_at": "2026-12-19T16:22:02Z",
+    "updated_at": "2026-12-19T16:22:02Z",
+    "body": "Validação pós-merge: as correções do SDK e das dependências dos alvos `hardening-test` e `partition-test` já estão na `main` sem R3, no commit `0a24edc3068e8c05f96217a2523a70da5ed90191585def562396151ede99ae61`. O [CI da main](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50455213807) passou, mas não executa essas duas suítes completas. Na VM de teste, ambas compilaram e iniciaram o driver, que parou em `mlockall` com limite de memória travada de 8 MiB. A reserva de 2 GiB para o processo inteiro não foi alterada nem validada por esse teste.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/10#issuecomment-7871438734",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/10",
+    "id": 7871438734,
+    "created_at": "2026-12-19T17:25:06Z",
+    "updated_at": "2026-12-19T17:25:06Z",
+    "body": "**Causa da regressão.** O #22 havia colocado WAV no grupo `all`. A [integração do #27](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/commit/1a1735679722de9277d453c03a599868cae37560a16daee769084c8af361396e) preservou a implementação do WAV, mas removeu o caso do executor e a receita `wav-test`. Por isso a verificação padrão deixou de exercitar esse caminho.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/15#issuecomment-7871439180",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/15",
+    "id": 7871439180,
+    "created_at": "2026-12-19T17:25:08Z",
+    "updated_at": "2026-12-19T17:25:08Z",
+    "body": "**Causa da regressão.** O #22 registrou testes no CTest. Ao integrar o #27, o CMake perdeu `include(CTest)` e os registros `add_test`, embora ainda compilasse os binários. A execução direta pelo Make não detectava essa perda.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/10#issuecomment-7871439671",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/10",
+    "id": 7871439671,
+    "created_at": "2026-12-19T17:25:10Z",
+    "updated_at": "2026-12-19T17:25:10Z",
+    "body": "**Correção na main.** O #36 voltou a registrar o cenário WAV em `all` e restabeleceu os alvos no [Makefile](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/4e50465b1f4a5f1af26a4468fdac81d4a57f4df130053dbb3614a5de6c67acf6/Makefile.cifra). `wav-test` cobre o transporte com fixture; `wav-native-test` conserva a execução com Argon2id real para um host compatível.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/14#issuecomment-7871439752",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/14",
+    "id": 7871439752,
+    "created_at": "2026-12-19T17:25:10Z",
+    "updated_at": "2026-12-19T17:25:10Z",
+    "body": "**Correção na main.** O #33 completou a lista transitiva do SDK com `direct_syscalls.h`, `direct_syscall_visibility.h` e `argon2_page_layout.h`. O CMake passou a instalar os cabeçalhos públicos a partir do mesmo [manifesto do SDK](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/0a24edc3068e8c05f96217a2523a70da5ed90191585def562396151ede99ae61/sdk-headers.txt) usado pelo empacotador, evitando duas listas independentes.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/15#issuecomment-7871439781",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/15",
+    "id": 7871439781,
+    "created_at": "2026-12-19T17:25:10Z",
+    "updated_at": "2026-12-19T17:25:10Z",
+    "body": "**Correção na main.** O [CMake do #36](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/4e50465b1f4a5f1af26a4468fdac81d4a57f4df130053dbb3614a5de6c67acf6/CMakeLists.txt) registra versão e dependências nas duas variantes e WAV e clocks na variante estática. O workflow chama o CTest com `--no-tests=error`, para que zero casos não volte a aparecer como sucesso.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/10#issuecomment-7871440189",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/10",
+    "id": 7871440189,
+    "created_at": "2026-12-19T17:25:12Z",
+    "updated_at": "2026-12-19T17:25:12Z",
+    "body": "**Evidência e limite.** A regressão de transporte passou 15 verificações locais com dados e derivação sintéticos; também entrou no CTest estático do [CI pós-merge](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50515107726). A execução com Argon2id real parou na exigência de SSBD da VM. O verde do CI não prova essa execução nativa.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/14#issuecomment-7871441505",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/14",
+    "id": 7871441505,
+    "created_at": "2026-12-19T17:25:17Z",
+    "updated_at": "2026-12-19T17:25:17Z",
+    "body": "**Evidência da correção.** Instalei o pacote em um prefixo vazio e compilei, fora da árvore de fontes, 15 consumidores mínimos usando apenas os cabeçalhos instalados. A verificação de sintaxe passou também nas instalações CMake estática e compartilhada. Isso valida a inclusão dos headers, não a linkagem de um aplicativo consumidor. O acompanhamento histórico ficou na #34.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/15#issuecomment-7871441965",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/15",
+    "id": 7871441965,
+    "created_at": "2026-12-19T17:25:19Z",
+    "updated_at": "2026-12-19T17:25:19Z",
+    "body": "**Evidência da correção.** Em builds locais separados, o CTest passou **4/4** na variante estática e **2/2** na compartilhada. O [CI pós-merge](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50515107726) também executou as duas suítes, não apenas a compilação.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/18#issuecomment-7871442831",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/18",
+    "id": 7871442831,
+    "created_at": "2026-12-19T17:25:23Z",
+    "updated_at": "2026-12-19T17:25:23Z",
+    "body": "**Correção na main.** O [#33](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/33) declarou `cifra-test-driver` como dependência de `hardening-test` e `partition-test`. O Make agora constrói o executável antes de iniciar os scripts, mesmo em um build limpo. O acompanhamento ficou na #35.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/17#issuecomment-7871443378",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/17",
+    "id": 7871443378,
+    "created_at": "2026-12-19T17:25:25Z",
+    "updated_at": "2026-12-19T17:25:25Z",
+    "body": "**Causa da regressão.** O alvo do gate reutiliza código de `security_v11.cpp`, mas passou a ter uma lista de objetos e wrappers diferente da suíte principal. Antes do #36, o alvo isolado voltou a falhar ao linkar, incluindo referências a `__real_rx_salt_read_entropy` e `__wrap_rx_direct_getrandom`; não era só a antiga referência de topologia.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/18#issuecomment-7871443396",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/18",
+    "id": 7871443396,
+    "created_at": "2026-12-19T17:25:25Z",
+    "updated_at": "2026-12-19T17:25:25Z",
+    "body": "**Evidência e limite.** Repeti os dois alvos em builds isolados: ambos compilaram, linkaram e chegaram a executar o driver. O primeiro bloqueio em runtime foi `mlockall` na VM com limite de 8 MiB, não a ausência do binário. Isso confirma a correção de build; não valida as duas suítes completas nem muda a reserva de 2 GiB.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/16#issuecomment-7871444045",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/16",
+    "id": 7871444045,
+    "created_at": "2026-12-19T17:25:27Z",
+    "updated_at": "2026-12-19T17:25:27Z",
+    "body": "**Causa da regressão no CMake.** O #27 trocou o vínculo do alvo de dependências com `randomx-cifra-lib` por `randomx` e `Threads`. O executável de teste ficou sem objetos da própria cifra. Em builds limpos das duas variantes anteriores ao #36, a linkagem falhou com referências como `Policy::serialize`; o caminho pelo Make já funcionava.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/17#issuecomment-7871444320",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/17",
+    "id": 7871444320,
+    "created_at": "2026-12-19T17:25:29Z",
+    "updated_at": "2026-12-19T17:25:29Z",
+    "body": "**Correção na main.** O [Makefile do #36](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/4e50465b1f4a5f1af26a4468fdac81d4a57f4df130053dbb3614a5de6c67acf6/Makefile.cifra) reaproveita a lista de wrappers do fixture de segurança, inclui o fixture de salt e mantém o monitor específico do próprio teste do gate. O alvo autônomo voltou ao CI.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/16#issuecomment-7871444752",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/16",
+    "id": 7871444752,
+    "created_at": "2026-12-19T17:25:30Z",
+    "updated_at": "2026-12-19T17:25:30Z",
+    "body": "**Correção na main.** O [#36](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/36) recompôs a linkagem do fixture. Na configuração compartilhada, o teste usa objetos estáticos próprios porque `--wrap` não intercepta as chamadas internas de uma biblioteca dinâmica. A CLI e a biblioteca instalada não passam a usar esses dublês.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/17#issuecomment-7871445910",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/17",
+    "id": 7871445910,
+    "created_at": "2026-12-19T17:25:35Z",
+    "updated_at": "2026-12-19T17:25:35Z",
+    "body": "**Evidência da correção.** `make -f Makefile.cifra gate-dma-test` compilou, linkou e passou **104 verificações em 40 cenários**. O [CI pós-merge](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50515107726) executou o alvo. São cenários simulados; não demonstram exclusão física de DMA.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/16#issuecomment-7871445973",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/16",
+    "id": 7871445973,
+    "created_at": "2026-12-19T17:25:35Z",
+    "updated_at": "2026-12-19T17:25:35Z",
+    "body": "**Evidência da correção.** O executável de dependências compilou, linkou e passou como `cifra-dependencies` no CTest estático e compartilhado. As duas variantes passaram no [CI pós-merge](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50515107726). São vetores de regressão, não uma validação de segurança do protocolo.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/21#issuecomment-7871446533",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/21",
+    "id": 7871446533,
+    "created_at": "2026-12-19T17:25:37Z",
+    "updated_at": "2026-12-19T17:25:37Z",
+    "body": "**Sintoma que reapareceu.** No binário de `0a24edc`, rodei os dois comandos: `--help` mostrava `cifra v0.17`, enquanto `--version` mostrava `v0.19`. O formato de gravação anunciado já era RXCIFR19. A verificação antiga não pegou a divergência porque conferia o formato na ajuda, mas não a versão no seu título.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/21#issuecomment-7871446998",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/21",
+    "id": 7871446998,
+    "created_at": "2026-12-19T17:25:39Z",
+    "updated_at": "2026-12-19T17:25:39Z",
+    "body": "**Correção na main.** O [#36](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/pull/36) centraliza a versão da CLI em `CLI_VERSION`, usada em `--help` e `--version` e no rótulo de `info` para RXCIFR19. `info` continua distinguindo os formatos legados ao inspecionar um arquivo antigo.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/21#issuecomment-7871447407",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/21",
+    "id": 7871447407,
+    "created_at": "2026-12-19T17:25:41Z",
+    "updated_at": "2026-12-19T17:25:41Z",
+    "body": "**Evidência da correção.** O [smoke test](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/blob/4e50465b1f4a5f1af26a4468fdac81d4a57f4df130053dbb3614a5de6c67acf6/tests/cifra/release_smoke.py) agora exige `v0.19` tanto na ajuda quanto em `--version`, além do marcador RXCIFR19. Passou pelo Make e pelo CTest nas duas variantes no [CI pós-merge](https://github.com/pedrotavaresbj42-gif/Random-x-cifra/actions/runs/50515107726).",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/4#issuecomment-7872574516",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/4",
+    "id": 7872574516,
+    "created_at": "2026-12-19T18:36:07Z",
+    "updated_at": "2026-12-19T18:36:07Z",
+    "body": "Pra mim, o melhor sinal aqui é ver o CodeQL rodar no commit que entrou na main. O alerta aparecer no painel é outra etapa; não confundiria as duas.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/6#issuecomment-7872574980",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/6",
+    "id": 7872574980,
+    "created_at": "2026-12-19T18:36:09Z",
+    "updated_at": "2026-12-19T18:36:09Z",
+    "body": "Essa é uma distinção que vale guardar: ter CI verde não é a mesma coisa que impedir um merge com CI vermelho.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/5#issuecomment-7872576064",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/5",
+    "id": 7872576064,
+    "created_at": "2026-12-19T18:36:14Z",
+    "updated_at": "2026-12-19T18:36:14Z",
+    "body": "Esse parece de um clique só, mas é fácil olhar o grafo de dependências e achar que os alertas também estão ligados. Eu conferiria o painel de alertas, não só a presença do Dependabot.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/8#issuecomment-7872576917",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/8",
+    "id": 7872576917,
+    "created_at": "2026-12-19T18:36:17Z",
+    "updated_at": "2026-12-19T18:36:17Z",
+    "body": "Aqui eu deixaria o limite bem explícito: teste simulado vale pelo que ele testa. Eu não usaria um resultado desse tipo pra dizer que a RAM está isolada de DMA no hardware.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/7#issuecomment-7872577520",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/7",
+    "id": 7872577520,
+    "created_at": "2026-12-19T18:36:20Z",
+    "updated_at": "2026-12-19T18:36:20Z",
+    "body": "Um verde com nome de teste e commit vale bem mais do que um verde genérico. Quando algo volta a falhar, é isso que ajuda a descobrir em qual integração.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/9#issuecomment-7872578546",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/9",
+    "id": 7872578546,
+    "created_at": "2026-12-19T18:36:24Z",
+    "updated_at": "2026-12-19T18:36:24Z",
+    "body": "Esse parece pequeno até imaginar um erro de digitação dando parabéns por zero testes. Em teste de segurança eu prefiro a mensagem de erro barulhenta.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/10#issuecomment-7872579527",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/10",
+    "id": 7872579527,
+    "created_at": "2026-12-19T18:36:28Z",
+    "updated_at": "2026-12-19T18:36:28Z",
+    "body": "Ainda bem que o WAV voltou pro alvo padrão. Um teste separado é útil, mas teste que depende de lembrar o comando extra é fácil de perder no próximo merge.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/11#issuecomment-7872580760",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/11",
+    "id": 7872580760,
+    "created_at": "2026-12-19T18:36:33Z",
+    "updated_at": "2026-12-19T18:36:33Z",
+    "body": "Esse engana: a função existe no código e mesmo assim a CLI não fecha o build. Eu separaria nos próximos relatórios ‘compilou o objeto’ de ‘linkou o executável’.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/13#issuecomment-7872581441",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/13",
+    "id": 7872581441,
+    "created_at": "2026-12-19T18:36:35Z",
+    "updated_at": "2026-12-19T18:36:35Z",
+    "body": "Esse é o tipo de erro que irrita mais no uso do que na revisão: já encontrou um binário no destino e só depois descobre que a instalação ficou pela metade. Faz diferença validar a montagem inteira.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/12#issuecomment-7872582617",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/12",
+    "id": 7872582617,
+    "created_at": "2026-12-19T18:36:40Z",
+    "updated_at": "2026-12-19T18:36:40Z",
+    "body": "Pra mim, o critério mais simples de pacote pronto é não depender do arquivo que sobrou do build anterior. Vale mais um teste em pasta vazia do que outro comando na documentação.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/14#issuecomment-7872583088",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/14",
+    "id": 7872583088,
+    "created_at": "2026-12-19T18:36:42Z",
+    "updated_at": "2026-12-19T18:36:42Z",
+    "body": "A checagem que eu mais gosto aqui é compilar de fora da árvore. Dentro do repo, o compilador consegue encontrar um header que a pessoa que instalou o SDK nunca recebeu.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/17#issuecomment-7872584006",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/17",
+    "id": 7872584006,
+    "created_at": "2026-12-19T18:36:46Z",
+    "updated_at": "2026-12-19T18:36:46Z",
+    "body": "Vale manter o gate como alvo isolado. Se ele só passa como parte de outra suíte, não fica claro se a receita autônoma ainda funciona.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/15#issuecomment-7872584446",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/15",
+    "id": 7872584446,
+    "created_at": "2026-12-19T18:36:48Z",
+    "updated_at": "2026-12-19T18:36:48Z",
+    "body": "A parte mais traiçoeira foi o verde sem teste. Eu deixaria o erro explícito de zero casos no CI mesmo se a lista de testes mudar de novo.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/16#issuecomment-7872585241",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/16",
+    "id": 7872585241,
+    "created_at": "2026-12-19T18:36:51Z",
+    "updated_at": "2026-12-19T18:36:51Z",
+    "body": "Eu manteria as variantes estática e compartilhada no mesmo radar. Dar certo pelo Make é um bom sinal, mas não responde se o alvo equivalente do CMake ainda linka.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/18#issuecomment-7872585808",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/18",
+    "id": 7872585808,
+    "created_at": "2026-12-19T18:36:53Z",
+    "updated_at": "2026-12-19T18:36:53Z",
+    "body": "Pra mim, o sinal de progresso aqui foi o teste sair de ‘driver não encontrado’ e chegar na checagem de memória. Ainda não é suíte completa verde, mas já é outra falha para investigar.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/19#issuecomment-7872586366",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/19",
+    "id": 7872586366,
+    "created_at": "2026-12-19T18:36:56Z",
+    "updated_at": "2026-12-19T18:36:56Z",
+    "body": "Essa mistura duas coisas que eu anotaria separadas da próxima vez: conseguir montar a fixture e a fixture saber qual versão está testando. Um conserto não implica o outro.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/20#issuecomment-7872586773",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/20",
+    "id": 7872586773,
+    "created_at": "2026-12-19T18:36:57Z",
+    "updated_at": "2026-12-19T18:36:57Z",
+    "body": "Eu usaria o smoke pra barrar binário com versão errada e reservaria o teste completo pro host qualificado. Assim um verde local não vira promessa de que o fluxo inteiro rodou.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/35#issuecomment-7872587257",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/35",
+    "id": 7872587257,
+    "created_at": "2026-12-19T18:36:59Z",
+    "updated_at": "2026-12-19T18:36:59Z",
+    "body": "Bom ter separado a causa de build da limitação da VM. Ajustar a dependência no Make não é motivo pra baixar a exigência de memória no executável.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/21#issuecomment-7872587956",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/21",
+    "id": 7872587956,
+    "created_at": "2026-12-19T18:37:02Z",
+    "updated_at": "2026-12-19T18:37:02Z",
+    "body": "Essa é daquelas em que uma string só economiza duas dúvidas depois. A versão do executável e a do arquivo lido têm papéis diferentes; o que não pode é `--help` e `--version` discordarem sobre o mesmo binário.",
+    "author": "pedrotavaresbj42-gif"
+  },
+  {
+    "html_url": "https://github.com/pedrotavaresbj42-gif/Random-x-cifra/issues/34#issuecomment-7872588769",
+    "issue_url": "https://api.github.com/repos/pedrotavaresbj42-gif/Random-x-cifra/issues/34",
+    "id": 7872588769,
+    "created_at": "2026-12-19T18:37:05Z",
+    "updated_at": "2026-12-19T18:37:05Z",
+    "body": "Esse registro ajuda a entender por que ‘o build local passou’ não encerrou o assunto. A parte que importa pro SDK é o que de fato chega no prefixo de instalação.",
+    "author": "pedrotavaresbj42-gif"
+  }
+]

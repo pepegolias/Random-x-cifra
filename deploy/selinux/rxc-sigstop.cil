@@ -1,0 +1,13 @@
+; Include at top level of the host CIL policy, with existing confined
+; rxc_cifra_t and rxc_supervisor_t domains. This fragment does not grant
+; any privilege except the supervisor's SELinux sigstop permission.
+(typeattribute rxc_sigstop_other_types)
+(typeattributeset rxc_sigstop_other_types (not (rxc_supervisor_t)))
+
+(allow rxc_supervisor_t rxc_cifra_t (process (sigstop)))
+(neverallow rxc_sigstop_other_types rxc_cifra_t (process (sigstop)))
+
+; No domain may trace the Cifra domain, not even its supervisor or itself.
+(typeattribute rxc_ptrace_all_sources)
+(typeattributeset rxc_ptrace_all_sources (all))
+(neverallow rxc_ptrace_all_sources rxc_cifra_t (process (ptrace)))

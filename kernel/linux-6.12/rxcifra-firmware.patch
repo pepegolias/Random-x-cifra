@@ -1,0 +1,91 @@
+diff --git a/drivers/iommu/intel/iommu.c b/drivers/iommu/intel/iommu.c
+index 21e4960..55ecf23 100644
+--- a/drivers/iommu/intel/iommu.c
++++ b/drivers/iommu/intel/iommu.c
+@@ -3271,7 +3271,28 @@ int __init intel_iommu_init(void)
+ 		pr_info("No SATC found\n");
+ 
+ 	init_no_remapping_devices();
+-	rx_vtd_pmr_qualify_host(dmar_tbl);
++	if (IS_ENABLED(CONFIG_INTEL_IOMMU_RX_DMA_PMR)) {
++		struct dmar_rmrr_unit *rmrr;
++		bool clear = true;
++
++		/* Never adopt a PMR over a firmware-required direct range. */
++		for_each_rmrr_units(rmrr) {
++			u64 base = rmrr->base_address;
++			u64 end = rmrr->end_address;
++
++			if (end < base || end - base >= SIZE_MAX ||
++			    (u64)(phys_addr_t)base != base ||
++			    (u64)(phys_addr_t)end != end ||
++			    rx_pool_denies_map(base, end - base + 1)) {
++				clear = false;
++				break;
++			}
++		}
++		if (clear)
++			rx_vtd_pmr_qualify_host(dmar_tbl);
++		else
++			pr_warn("rxcifra: PMR qualification denied by firmware RMRR\n");
++	}
+ 
+ 	ret = init_dmars();
+ 	if (ret) {
+diff --git a/drivers/iommu/iommu.c b/drivers/iommu/iommu.c
+index 0433945..b308576 100644
+--- a/drivers/iommu/iommu.c
++++ b/drivers/iommu/iommu.c
+@@ -885,6 +885,37 @@ static ssize_t iommu_group_show_resv_regions(struct iommu_group *group,
+ 	return offset;
+ }
+ 
++#ifdef CONFIG_IOMMU_RX_POOL
++/* Diagnostic only. A hardware-qualified lease is still required. */
++static ssize_t iommu_group_show_rxcifra_firmware(struct iommu_group *group,
++						char *buf)
++{
++	struct iommu_resv_region *region, *next;
++	LIST_HEAD(regions);
++	bool conflict = false, unavailable;
++
++	if (!rx_pool_active())
++		return sysfs_emit(buf, "inactive\n");
++
++	unavailable = iommu_get_group_resv_regions(group, &regions) != 0;
++	list_for_each_entry_safe(region, next, &regions, list) {
++		if (region->type == IOMMU_RESV_DIRECT ||
++		    region->type == IOMMU_RESV_DIRECT_RELAXABLE) {
++			if (!region->length ||
++			    region->length - 1 > (phys_addr_t)-1 - region->start)
++				unavailable = true;
++			else if (rx_pool_denies_map(region->start, region->length))
++				conflict = true;
++		}
++		kfree(region);
++	}
++	return sysfs_emit(buf, "%s\n", conflict ? "conflict" :
++					unavailable ? "unavailable" : "clear");
++}
++static IOMMU_GROUP_ATTR(rxcifra_firmware, 0444,
++			iommu_group_show_rxcifra_firmware, NULL);
++#endif
++
+ static ssize_t iommu_group_show_type(struct iommu_group *group,
+ 				     char *buf)
+ {
+@@ -1013,6 +1044,14 @@ struct iommu_group *iommu_group_alloc(void)
+ 		return ERR_PTR(ret);
+ 	}
+ 
++#ifdef CONFIG_IOMMU_RX_POOL
++	ret = iommu_group_create_file(group, &iommu_group_attr_rxcifra_firmware);
++	if (ret) {
++		kobject_put(group->devices_kobj);
++		return ERR_PTR(ret);
++	}
++#endif
++
+ 	pr_debug("Allocated group %d\n", group->id);
+ 
+ 	return group;
