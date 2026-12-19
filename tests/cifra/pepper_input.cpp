@@ -21,6 +21,31 @@ int main(){try{
         check(ok==want_ok,size==32?"stdin pipe accepts exactly 32 bytes":"wrong pipe length rejected");
     };
     attempt(32,true);attempt(31,false);attempt(33,false);attempt(0,false);
+    auto dialogue=[&](const std::string& reply,bool expect_ok) {
+        int fds[2];if(pipe(fds))throw std::runtime_error("fixture pipe");
+        FD reader(fds[0]);
+        const auto sent=write(fds[1],reply.data(),reply.size());close(fds[1]);
+        if(sent!=ssize_t(reply.size()))throw std::runtime_error("fixture write");
+        bool ok=false;
+        try{
+            const auto result=read_pepper_pinentry(std::to_string(reader.value));
+            check(result[0]==0xab&&result[31]==0xab,"hex is decoded inside the protected parser");
+            ok=true;
+        }catch(const std::exception& e){
+            if(std::string(e.what()).find("FIXTURE-NOT-A-PEPPER")!=std::string::npos)throw;
+        }
+        check(ok==expect_ok,"Pinentry fixture accepts exact successful reply only");
+    };
+    std::string fixture_hex;for(int i=0;i<32;++i)fixture_hex+="aB";
+    const std::string greet="OK Pinentry active\nOK\n";
+    dialogue(greet+"D "+fixture_hex+"\nOK\nOK closing connection\n",true);
+    dialogue(greet+"ERR canceled\n",false);
+    dialogue(greet+"D "+fixture_hex.substr(0,63)+"\nOK\n",false);
+    dialogue(greet+"D "+fixture_hex+"00\nOK\n",false);
+    dialogue(greet+"D FIXTURE-NOT-A-PEPPER\nOK\n",false);
+    dialogue(greet+"D "+fixture_hex+"\n",false);
+    dialogue(greet+"D "+fixture_hex+"\nOK\nD "+fixture_hex+"\nOK\n",false);
+    dialogue(greet+std::string(513,'S')+"\n",false);
     FILE* regular=tmpfile();if(!regular)throw std::runtime_error("tmpfile");
     bool rejected=false;try{read_pepper_pipe(std::to_string(fileno(regular)));}catch(const std::exception&){rejected=true;}fclose(regular);
     check(rejected,"regular file descriptor rejected");

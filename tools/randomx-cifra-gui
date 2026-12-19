@@ -3,6 +3,7 @@
 import datetime as dt
 import os
 import queue
+import re
 import signal
 import stat
 import subprocess
@@ -52,6 +53,13 @@ FORMS = {
                     ("epoch", "Época", "text", ""), ("lanes", "Núcleos físicos (opcional)", "text", ""),
                     ("out", "Nova política assinada", "output", "")],
     "policy-advance": [("policy", "Nova política assinada", "input", "")],
+    "pepper-direct": [("authority-public", "Chave pública da autoridade", "input", ""),
+                      ("policy", "Política assinada", "input", "")],
+    "pepper-tpm": [("parent", "ID do pai persistente TPM", "text", "Ex.: 0x81000001."),
+                   ("pcr-profile", "Perfil PCR esperado", "input", ""),
+                   ("bundle", "Pacote TPM do pepper", "input", ""),
+                   ("authority-public", "Chave pública da autoridade", "input", ""),
+                   ("policy", "Política assinada", "input", "")],
     "salt-enroll-counter": [("previous", "Estado anterior (opcional)", "input", "")],
     "pq-keygen": [("seed-out", "Nova semente privada", "output", "Em RAMFS privado."),
                   ("public-out", "Nova chave pública ML-KEM", "output", "")],
@@ -83,6 +91,7 @@ WORDS = {
     "ivgen": "Gerar IV central", "iv-derive": "Derivar ficha de IV",
     "iv-journal-migrate": "Migrar diário de IV", "authority-gen": "Gerar autoridade",
     "policy-sign": "Assinar política", "policy-advance": "Avançar política",
+    "pepper-direct": "Provisionar pepper digitado", "pepper-tpm": "Provisionar pepper do TPM",
     "salt-enroll-counter": "Cadastrar contador TPM", "pq-keygen": "Gerar par ML-KEM",
     "pq-key-wrap": "Empacotar chave com ML-KEM", "pq-key-unwrap": "Recuperar chave do pacote ML-KEM",
     "pad-pack": "Criar pacote com padding", "pad-unpack": "Abrir pacote com padding",
@@ -97,7 +106,8 @@ TOOL_GROUPS = {
     "Chaves e IV": ("keygen", "key-split", "saltgen", "ivgen", "iv-derive", "iv-journal-migrate"),
     "Arquivos e transporte": ("info", "pad-pack", "pad-unpack", "opaque-pack", "opaque-unpack",
                               "pq-keygen", "pq-key-wrap", "pq-key-unwrap"),
-    "Política e custo": ("authority-gen", "policy-sign", "policy-advance", "salt-enroll-counter",
+    "Política e custo": ("authority-gen", "policy-sign", "pepper-direct", "pepper-tpm",
+                         "policy-advance", "salt-enroll-counter",
                          "cost-init", "cost-check", "cost-upgrade"),
     "Diagnóstico": ("--version", "--platform-check", "--cet-check", "--security-check",
                     "--roughtime-check", "--attestation-check"),
@@ -119,7 +129,9 @@ PAGE_HELP = {
     "iv-derive": "Gera a ficha do usuário. Ao cifrar, use sempre o mesmo diário para essa ficha.",
     "iv-journal-migrate": "Pare todos os gravadores antes de migrar e não volte a usar o diário antigo.",
     "authority-gen": "Guarde a chave privada separada da chave pública.",
-    "policy-sign": "O provisionamento do pepper via descritor de pipe/socket continua no terminal, junto ao cofre.",
+    "policy-sign": "Assina a política. Provisione o pepper com essa política em uma das duas telas de pepper.",
+    "pepper-direct": "Um diálogo Pinentry separado recebe 64 dígitos hexadecimais (32 bytes). Use o pepper aleatório já guardado; não invente uma senha. Prefira não usar a área de transferência.",
+    "pepper-tpm": "Usa um pacote de pepper já selado e o perfil PCR esperado. O auxiliar TPM envia os 32 bytes por pipe; esta interface não abre o segredo.",
     "policy-advance": "Arquivos abaixo do novo piso de época deixam de abrir neste ambiente. Migre-os antes.",
     "salt-enroll-counter": "Use somente com TPM provisionado e o mesmo pepper, seguindo TPM-COUNTER.md.",
     "cost-check": "A meta de tempo é opcional. Um novo registro só é gravado se houver aumento aceito de custo e época.",
@@ -131,6 +143,8 @@ PAGE_HELP = {
     "--attestation-check": "Verifica o convidado SEV-SNP e a política assinada; não certifica DMA.",
 }
 CONFIRM = {
+    "pepper-direct": "Use o mesmo pepper guardado e a política correta para abrir os arquivos existentes. Você já guardou esse pepper em um cofre separado?",
+    "pepper-tpm": "Confirma que este é o pacote TPM do pepper e a política assinada correspondentes aos seus arquivos?",
     "policy-advance": "Avançar o piso pode impedir a abertura de arquivos antigos neste ambiente. Confirma que os arquivos necessários já foram migrados?",
     "salt-enroll-counter": "O comando altera o estado usado pelo contador protegido. Confirma que o TPM está provisionado e que você tem o estado anterior, se necessário?",
     "iv-journal-migrate": "Confirma que todos os gravadores foram parados e que você passará a usar apenas o novo diário?",
@@ -161,7 +175,9 @@ def checked_path(raw, kind, title):
     return p
 
 def make_command(binary, task, values):
-    args = [os.fspath(binary), task]
+    command = "security-init" if task in ("pepper-direct", "pepper-tpm") else task
+    backend = tpm_helper(binary) if task == "pepper-tpm" else binary
+    args = [os.fspath(backend), command]
     inputs, outputs, numbers = [], [], {}
     flags = {field[0] for field in FORMS[task]}
     if set(values) - flags:
@@ -197,7 +213,10 @@ def make_command(binary, task, values):
                 raise ValueError("Perfil de derivação não reconhecido.")
         elif kind == "text":
             raw = raw.strip()
-            if flag == "day":
+            if flag == "parent":
+                if not re.fullmatch(r"0x81[0-7][0-9a-fA-F]{5}", raw):
+                    raise ValueError("Informe um identificador persistente da hierarquia Owner (por exemplo 0x81000001).")
+            elif flag == "day":
                 try:
                     if dt.date.fromisoformat(raw).isoformat() != raw:
                         raise ValueError
@@ -242,23 +261,94 @@ def describe_backend(binary):
                                 text=True, errors="replace", timeout=3, check=True)
     except (OSError, subprocess.SubprocessError):
         return "EXECUTÁVEL NÃO VALIDADO"
-    import re
     version = re.search(r"cifra (v[0-9.]+) / (RXCIFR[0-9]+)", result.stdout)
     if not version:
         return "EXECUÇÃO LOCAL"
     return f"{version[1]} · {version[2]}" + (" · SEM R3" if "sem R3" in result.stdout else "")
 
-def run_child(binary, args, messages, lock, state):
-    rc = None
+def tpm_helper(binary):
+    adjacent = binary.with_name("randomx-cifra-tpm")
+    if binary.parent.name == "build-cifra":
+        source = binary.parent.parent
+        if (source / "Makefile.cifra").is_file():
+            return source / "tools" / "randomx-cifra-tpm"
+    return adjacent
+
+# Use only a system-installed graphical prompt; do not look up a helper via
+# PATH or send the secret into Tk, argv, or stdout of the GUI.
+PINENTRY_PATHS = ("/usr/bin/pinentry-gtk-2", "/usr/bin/pinentry-qt", "/usr/bin/pinentry-gnome3")
+PINENTRY_COMMANDS = (
+    b"SETTITLE RandomX-Cifra\n"
+    b"SETDESC Informe o pepper ja guardado: 64 digitos hexadecimais (32 bytes).\n"
+    b"SETPROMPT Pepper (hex):\nGETPIN\nBYE\n"
+)
+
+def pinentry_program():
+    for name in PINENTRY_PATHS:
+        path=Path(name)
+        try:
+            st=path.stat()
+            if stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022 and os.access(path,os.X_OK):
+                return path
+        except OSError:
+            pass
+    raise ValueError("Entrada direta requer Pinentry grafico do sistema (pinentry-gtk2 ou pinentry-qt).")
+
+def stop_prompt(prompt):
+    if prompt is not None and prompt.poll() is None:
+        try:
+            prompt.terminate()
+            prompt.wait(timeout=2)
+        except ProcessLookupError:
+            pass
+        except subprocess.TimeoutExpired:
+            prompt.kill()
+            prompt.wait()
+
+def start_child(binary, task, args):
+    options=dict(shell=False,cwd=binary.parent,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                 stderr=subprocess.STDOUT,text=True,errors="replace",start_new_session=True)
+    if task!="pepper-direct":
+        return subprocess.Popen(args,**options),None
+    prompt=subprocess.Popen([os.fspath(pinentry_program())],shell=False,stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
     try:
-        p = subprocess.Popen(args, shell=False, cwd=binary.parent, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, errors="replace", start_new_session=True)
+        # Only this fixed script is written from Python. Output is transferred
+        # by its FD directly to the backend, not through a Python read.
+        try:
+            prompt.stdin.write(PINENTRY_COMMANDS)
+            prompt.stdin.flush()
+        finally:
+            prompt.stdin.close()
+        fd=prompt.stdout.fileno()
+        try:
+            child=subprocess.Popen([*args,"--pepper-pinentry-fd",str(fd)],pass_fds=(fd,),**options)
+        finally:
+            prompt.stdout.close()
+        return child,prompt
+    except BaseException:
+        prompt.stdout.close()
+        stop_prompt(prompt)
+        raise
+
+def interrupt_child(child, task):
+    if task=="pepper-tpm":
+        # Let both the TPM helper and its native child see the cancellation.
+        os.killpg(child.pid, signal.SIGINT)
+    else:
+        child.send_signal(signal.SIGINT)
+
+def run_child(binary, task, args, messages, lock, state):
+    rc = None
+    prompt = None
+    try:
+        p, prompt = start_child(binary, task, args)
         with lock:
             state["child"] = p
+            state["prompt"] = prompt
             if state.get("cancel"):
                 try:
-                    p.send_signal(signal.SIGINT)
+                    interrupt_child(p,task)
                 except ProcessLookupError:
                     pass
         with p.stdout as out:
@@ -267,10 +357,16 @@ def run_child(binary, args, messages, lock, state):
         rc = p.wait()
     except OSError as e:
         messages.put(("line", f"Não foi possível iniciar o executável: {e.strerror}\n"))
+    except ValueError as e:
+        messages.put(("line", str(e)+"\n"))
     finally:
-        with lock:
-            state["child"] = None
-        messages.put(("done", rc))
+        try:
+            stop_prompt(prompt)
+        finally:
+            with lock:
+                state["child"] = None
+                state["prompt"] = None
+            messages.put(("done", rc))
 
 def desktop(binary):
     import tkinter as tk
@@ -334,7 +430,7 @@ def desktop(binary):
     entries={}
     multi_paths={}
     editable=[]
-    state={"busy":False,"cancel":False,"child":None,"close":False}
+    state={"busy":False,"cancel":False,"child":None,"prompt":None,"close":False}
     lock=threading.Lock()
     messages=queue.Queue(maxsize=256)
     current=tk.StringVar(root,"seal")
@@ -466,6 +562,10 @@ def desktop(binary):
             argv=make_command(binary,task,values)
             if not binary.is_file() or not os.access(binary,os.X_OK):
                 raise ValueError("Executável randomx-cifra não encontrado ao lado da interface.")
+            if task=="pepper-tpm" and not os.access(tpm_helper(binary),os.X_OK):
+                raise ValueError("Auxiliar randomx-cifra-tpm não encontrado.")
+            if task=="pepper-direct":
+                pinentry_program()
         except (OSError, ValueError) as e:
             status.set(str(e))
             return
@@ -476,15 +576,21 @@ def desktop(binary):
             state["cancel"]=False
         set_busy(True)
         status.set("Operação em andamento…")
-        threading.Thread(target=run_child,args=(binary,argv,messages,lock,state),daemon=True).start()
+        threading.Thread(target=run_child,args=(binary,task,argv,messages,lock,state),daemon=True).start()
 
     def cancel():
         with lock:
             state["cancel"]=True
+            prompt=state.get("prompt")
+            if prompt is not None and prompt.poll() is None:
+                try:
+                    prompt.terminate()
+                except ProcessLookupError:
+                    pass
             p=state.get("child")
             if p is not None and p.poll() is None:
                 try:
-                    p.send_signal(signal.SIGINT)
+                    interrupt_child(p,current.get())
                 except ProcessLookupError:
                     pass
         stop.configure(state="disabled")

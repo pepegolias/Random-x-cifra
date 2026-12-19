@@ -25,7 +25,17 @@ LIMIT = 16384
 KEY, PEPPER, SALT = 1, 2, 3
 SIZES = {KEY: 1280, PEPPER: 32, SALT: 1280}
 KINDS = {"key": KEY, "pepper": PEPPER, "salt": SALT}
-CIPHER = str(Path(__file__).resolve().with_name("randomx-cifra"))
+def cipher_binary():
+    here=Path(__file__).resolve().parent
+    adjacent=here/"randomx-cifra"
+    if os.path.lexists(adjacent):
+        return str(adjacent)
+    source=here.parent
+    if here.name=="tools" and (source/"Makefile.cifra").is_file():
+        return str(source/"build-cifra"/"randomx-cifra")
+    return str(adjacent)
+
+CIPHER = cipher_binary()
 TOOL_DIR = "/usr/bin"
 
 

@@ -42,17 +42,38 @@ constante da GUI.
 - **Arquivos e transporte:** metadados .rxc ainda não autenticados, pacotes com
   padding externo, volumes opacos e transporte de chave via ML-KEM.
 - **Política e custo:** gerar autoridade, assinar ou avançar política de época,
-  cadastrar contador TPM e gerenciar os registros de custo. O avanço de
-  política, o cadastro de contador e a migração de diário pedem confirmação.
+  provisionar pepper, cadastrar contador TPM e gerenciar os registros de
+  custo. Operações que alteram estado persistente pedem confirmação.
 - **Diagnóstico:** versão, plataforma, CET, hora assinada, memória protegida e
   atestação SEV-SNP. Um diagnóstico verde não certifica exclusão física de DMA.
 
-O provisionamento inicial do pepper continua sendo feito pelo cofre no terminal:
-`security-init` recebe um descritor de pipe/socket, não digitação pela GUI, arquivo
-comum ou variável de ambiente. O gancho de suspensão `--prepare-sleep` continua
-no fluxo de integração com o host. Os auxiliares independentes de acesso,
-TPM e execução atestada permanecem no pacote com seus próprios guias
-(`README-ACESSO.md`, `README-TPM-PCR-30.md` e `README-SNP-CANAL.md`).
+### Provisionar o pepper
+
+Em **Ferramentas → Política e custo**, selecione uma das duas telas:
+
+- **Provisionar pepper digitado:** selecione a chave **pública** da autoridade
+  e a política assinada. O programa abre um diálogo Pinentry gráfico separado.
+  Digite o pepper aleatório já guardado em **64 dígitos hexadecimais** (32 bytes),
+  sem prefixo, espaços ou quebras de linha. Não derive esse valor de uma senha.
+  Se usar colar, lembre que o gerenciador de área de transferência pode guardar
+  uma cópia. Instale a variante gráfica do Pinentry (por exemplo
+  `pinentry-gtk2` ou `pinentry-qt` no Debian). Não há fallback para uma caixa
+  de texto na GUI.
+- **Provisionar pepper do TPM:** selecione o pacote de pepper já selado, o
+  perfil PCR esperado e o identificador do pai persistente, além da chave
+  pública e política. Use o auxiliar e os pré-requisitos descritos em
+  `README-TPM-PCR-30.md` (incluindo TPM2 e a dependência Python de criptografia).
+
+A resposta do diálogo ou os bytes liberados pelo auxiliar vão por um pipe
+privado ao executável nativo. Tk não lê o segredo nem o inclui em argumentos,
+variáveis de ambiente, arquivos ou log. O CLI mantém as proteções do host e
+só provisiona no keyring após validar a entrada. Guarde o mesmo pepper no
+cofre para reprovisionar após reiniciar; a GUI não faz backup dele. O
+comando antigo com `--pepper-fd` continua disponível para cofres externos.
+
+O gancho de suspensão `--prepare-sleep` continua no fluxo de integração
+com o host. Os auxiliares independentes de acesso e execução atestada
+seguem com seus próprios guias (`README-ACESSO.md` e `README-SNP-CANAL.md`).
 
 A interface não reimplementa a cifra. Invoca o binário sem shell, não salva
 histórico e deixa as verificações de integridade, CET, política, memória e
