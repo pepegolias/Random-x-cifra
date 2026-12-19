@@ -10,52 +10,135 @@ import sys
 import threading
 from pathlib import Path
 
-# flag, label, kind (input, output, journal, text), hint
+# Each form is an allowlist for one native command. File inputs are paths only.
 FORMS = {
     "seal": [
-        ("in", "Arquivo original", "input", ""), ("key", "Chave .bin", "input", ""),
+        ("in", "Arquivo original", "input", ""),
+        ("key", "Chave única .bin", "input", "Escolha a chave ou as cotas, não ambos."),
+        ("key-share", "Cotas da chave", "inputs", "Selecione de 2 a 32 arquivos do mesmo lote."),
         ("iv-user", "Ficha de IV do usuário", "input", ""),
         ("iv-state", "Diário persistente de IV", "journal", "Reutilize o mesmo diário para esta ficha."),
-        ("out", "Arquivo cifrado", "output", ""), ("target-out", "Arquivo target secreto", "output", ""),
-        ("cover-wav", "Áudio WAV de cobertura", "input", "Opcional; selecione um WAV PCM."),
-        ("salt", "Arquivo de salt", "input", "Opcional; vazio usa o gerador do programa."),
+        ("out", "Arquivo cifrado", "output", ""),
+        ("target-out", "Novo target secreto", "output", "Escolha um RAMFS privado."),
+        ("cover-wav", "Áudio WAV de cobertura", "input", "Opcional; WAV PCM compatível."),
+        ("salt", "Arquivo de salt", "input", "Opcional; a CLI gera o salt se ficar em branco."),
         ("block", "Arquivo de desafio", "input", "Opcional."),
+        ("kdf-profile", "Perfil de derivação", "profile", "gpu-stream29 é experimental."),
+        ("portable", "Modo portátil", "check", "Interpretador e AES por software; mesmo protocolo."),
     ],
     "unlock": [
-        ("in", "Arquivo cifrado (.rxc ou .wav)", "input", ""), ("key", "Chave .bin", "input", ""),
-        ("target", "Arquivo target secreto", "input", ""), ("out", "Arquivo recuperado", "output", ""),
+        ("in", "Cifrado (.rxc ou .wav)", "input", ""),
+        ("key", "Chave única .bin", "input", "Escolha a chave ou as cotas, não ambos."),
+        ("key-share", "Cotas da chave", "inputs", "Selecione de 2 a 32 arquivos do mesmo lote."),
+        ("target", "Arquivo target secreto", "input", ""),
+        ("out", "Novo arquivo recuperado", "output", "Escolha um RAMFS privado."),
+        ("portable", "Modo portátil", "check", "Interpretador e AES por software; mesmo protocolo."),
     ],
     "info": [("in", "Arquivo cifrado .rxc", "input", "")],
-    "keygen": [("in", "Arquivo com o material da chave", "input", ""),
-               ("out", "Nova chave .bin", "output", "")],
-    "saltgen": [("out", "Novo salt .bin", "output", "")],
-    "ivgen": [("out", "Novo IV central", "output", "")],
+    "keygen": [("in", "Arquivo com material da chave", "input", ""),
+               ("out", "Nova chave .bin", "output", "Em RAMFS privado.")],
+    "key-split": [("key", "Chave .bin", "input", ""), ("threshold", "Cotas necessárias", "text", ""),
+                  ("shares", "Total de cotas", "text", ""), ("out-prefix", "Prefixo do novo lote", "prefix",
+                   "Em RAMFS privado; gera arquivos .1.rxshare, .2.rxshare etc.")],
+    "saltgen": [("out", "Novo salt .bin", "output", "Em RAMFS privado.")],
+    "ivgen": [("out", "Novo IV central", "output", "Em RAMFS privado.")],
     "iv-derive": [("central-iv", "IV central", "input", ""), ("day", "Data (AAAA-MM-DD)", "text", ""),
                   ("group", "ID do grupo", "text", ""), ("user", "ID do usuário", "text", ""),
-                  ("out", "Nova ficha de IV", "output", "")],
-    "authority-gen": [("secret-out", "Chave privada da autoridade", "output", ""),
-                      ("public-out", "Chave pública da autoridade", "output", "")],
+                  ("out", "Nova ficha de IV", "output", "Em RAMFS privado.")],
+    "iv-journal-migrate": [("in", "Diário legado", "input", ""), ("out", "Novo diário", "output", "")],
+    "authority-gen": [("secret-out", "Nova chave privada", "output", "Em RAMFS privado."),
+                      ("public-out", "Nova chave pública", "output", "")],
     "policy-sign": [("authority-key", "Chave privada da autoridade", "input", ""),
-                    ("epoch", "Época", "text", ""), ("lanes", "Lanes (opcional)", "text", ""),
+                    ("epoch", "Época", "text", ""), ("lanes", "Núcleos físicos (opcional)", "text", ""),
                     ("out", "Nova política assinada", "output", "")],
-    "--security-check": [],
+    "policy-advance": [("policy", "Nova política assinada", "input", "")],
+    "salt-enroll-counter": [("previous", "Estado anterior (opcional)", "input", "")],
+    "pq-keygen": [("seed-out", "Nova semente privada", "output", "Em RAMFS privado."),
+                  ("public-out", "Nova chave pública ML-KEM", "output", "")],
+    "pq-key-wrap": [("in", "Chave .bin", "input", ""), ("recovery", "Arquivo de recuperação (32 bytes)", "input", ""),
+                    ("public", "Chave pública ML-KEM", "input", ""), ("out", "Novo pacote de chave", "output", "")],
+    "pq-key-unwrap": [("in", "Pacote de chave", "input", ""), ("recovery", "Arquivo de recuperação (32 bytes)", "input", ""),
+                      ("seed", "Semente privada ML-KEM", "input", ""), ("out", "Nova chave .bin", "output", "Em RAMFS privado.")],
+    "pad-pack": [("in", "Arquivo cifrado", "input", ""), ("key", "Chave do pacote (32 bytes)", "input", ""),
+                 ("bucket-mib", "Tamanho em MiB (opcional)", "text", ""), ("out", "Novo pacote", "output", "")],
+    "pad-unpack": [("in", "Pacote", "input", ""), ("key", "Chave do pacote (32 bytes)", "input", ""),
+                   ("out", "Novo arquivo cifrado", "output", "")],
+    "opaque-pack": [("first", "Primeiro arquivo cifrado", "input", ""), ("first-key", "Chave do primeiro", "input", ""),
+                    ("second", "Segundo arquivo cifrado", "input", ""), ("second-key", "Chave do segundo", "input", ""),
+                    ("slot-capacity", "Capacidade por slot (bytes)", "text", ""), ("out", "Novo volume", "output", "")],
+    "opaque-unpack": [("in", "Volume", "input", ""), ("key", "Chave do arquivo a abrir", "input", ""),
+                      ("out", "Novo arquivo cifrado", "output", "Em RAMFS privado.")],
+    "cost-init": [("key", "Arquivo da credencial", "input", ""), ("passes", "Passes (opcional)", "text", ""),
+                  ("out", "Novo registro", "output", "")],
+    "cost-check": [("in", "Registro", "input", ""), ("key", "Arquivo da credencial", "input", ""),
+                   ("target-ms", "Meta em ms (opcional)", "text", ""), ("upgrade-out", "Novo registro (opcional)", "output", "")],
+    "cost-upgrade": [("in", "Registro anterior", "input", ""), ("passes", "Novo número de passes", "text", ""),
+                     ("out", "Novo registro", "output", "")],
+    "--version": [], "--platform-check": [], "--cet-check": [],
+    "--security-check": [], "--roughtime-check": [], "--attestation-check": [],
 }
-WORDS = {"seal":"Cifrar", "unlock":"Abrir / decifrar", "info":"Ver metadados",
-         "keygen":"Gerar chave", "saltgen":"Gerar salt", "ivgen":"Gerar IV central",
-         "iv-derive":"Derivar ficha de IV", "authority-gen":"Gerar autoridade",
-         "policy-sign":"Assinar política", "--security-check":"Diagnóstico do host"}
-OPTIONAL = {"cover-wav", "salt", "block", "lanes"}
+WORDS = {
+    "seal": "Cifrar", "unlock": "Abrir / decifrar", "info": "Ver metadados",
+    "keygen": "Gerar chave", "key-split": "Dividir chave em cotas", "saltgen": "Gerar salt",
+    "ivgen": "Gerar IV central", "iv-derive": "Derivar ficha de IV",
+    "iv-journal-migrate": "Migrar diário de IV", "authority-gen": "Gerar autoridade",
+    "policy-sign": "Assinar política", "policy-advance": "Avançar política",
+    "salt-enroll-counter": "Cadastrar contador TPM", "pq-keygen": "Gerar par ML-KEM",
+    "pq-key-wrap": "Empacotar chave com ML-KEM", "pq-key-unwrap": "Recuperar chave do pacote ML-KEM",
+    "pad-pack": "Criar pacote com padding", "pad-unpack": "Abrir pacote com padding",
+    "opaque-pack": "Criar volume opaco", "opaque-unpack": "Abrir volume opaco",
+    "cost-init": "Criar registro de custo", "cost-check": "Verificar credencial e medir custo",
+    "cost-upgrade": "Atualizar registro de custo", "--version": "Versão do executável",
+    "--platform-check": "Triagem de plataforma", "--cet-check": "Verificar CET",
+    "--security-check": "Verificar memória protegida", "--roughtime-check": "Verificar hora assinada",
+    "--attestation-check": "Verificar atestação SEV-SNP",
+}
+TOOL_GROUPS = {
+    "Chaves e IV": ("keygen", "key-split", "saltgen", "ivgen", "iv-derive", "iv-journal-migrate"),
+    "Arquivos e transporte": ("info", "pad-pack", "pad-unpack", "opaque-pack", "opaque-unpack",
+                              "pq-keygen", "pq-key-wrap", "pq-key-unwrap"),
+    "Política e custo": ("authority-gen", "policy-sign", "policy-advance", "salt-enroll-counter",
+                         "cost-init", "cost-check", "cost-upgrade"),
+    "Diagnóstico": ("--version", "--platform-check", "--cet-check", "--security-check",
+                    "--roughtime-check", "--attestation-check"),
+}
+OPTIONAL = {
+    "seal": {"key", "key-share", "cover-wav", "salt", "block", "kdf-profile", "portable"},
+    "unlock": {"key", "key-share", "portable"}, "policy-sign": {"lanes"},
+    "salt-enroll-counter": {"previous"}, "pad-pack": {"bucket-mib"},
+    "cost-init": {"passes"}, "cost-check": {"target-ms", "upgrade-out"},
+}
 PAGE_HELP = {
-    "seal":"O target é necessário para abrir o arquivo. Guarde-o separado da chave.",
-    "unlock":"A mesma tela abre um contêiner RXCIFR15–19 ou um WAV produzido pela cifra.",
-    "info":"Metadados sem autenticação. Esta função do executável aceita arquivos .rxc.",
-    "keygen":"Selecione o material de chave como arquivo. O programa pode consultar a fonte de entropia configurada.",
-    "saltgen":"Gera o salt usando os requisitos do executável, inclusive o contador TPM quando aplicável.",
-    "ivgen":"O programa nativo obtém a entropia pela rede.",
-    "iv-derive":"Gera a ficha do usuário. Ao cifrar, use sempre o mesmo diário para essa ficha.",
-    "authority-gen":"Guarde a chave privada separada da chave pública.",
-    "policy-sign":"Para o provisionamento do pepper via cofre, use o procedimento oficial no terminal.",
-    "--security-check":"Verifica os requisitos do binário desta variante. Não é uma certificação física do R3.",
+    "seal": "O formato vem do executável. Para RXCIFR19, o CLI obtém os nonces públicos pela rede, mesmo com salt informado. Guarde o target separado da chave e use sempre o mesmo diário da ficha de IV.",
+    "unlock": "O CLI reconhece RXCIFR15–19 e o WAV compatível automaticamente. Escolha o target e a chave ou as cotas. O arquivo recuperado exige RAMFS privado.",
+    "info": "Metadados ainda não autenticados. Este comando aceita .rxc, não WAV.",
+    "keygen": "Use um arquivo com o material de chave escolhido. Guarde a chave completa gerada; repetir uma entrada curta não recria a mesma chave.",
+    "key-split": "A divisão e a reconstrução acontecem só no executável; a GUI não lê as cotas. Preserve a chave original e guarde as cotas em locais separados.",
+    "saltgen": "O executável usa os requisitos de rede, contador e política desta versão.",
+    "ivgen": "O programa nativo obtém a entropia pela rede.",
+    "iv-derive": "Gera a ficha do usuário. Ao cifrar, use sempre o mesmo diário para essa ficha.",
+    "iv-journal-migrate": "Pare todos os gravadores antes de migrar e não volte a usar o diário antigo.",
+    "authority-gen": "Guarde a chave privada separada da chave pública.",
+    "policy-sign": "O provisionamento do pepper via descritor de pipe/socket continua no terminal, junto ao cofre.",
+    "policy-advance": "Arquivos abaixo do novo piso de época deixam de abrir neste ambiente. Migre-os antes.",
+    "salt-enroll-counter": "Use somente com TPM provisionado e o mesmo pepper, seguindo TPM-COUNTER.md.",
+    "cost-check": "A meta de tempo é opcional. Um novo registro só é gravado se houver aumento aceito de custo e época.",
+    "pad-pack": "Pacote externo autenticado de um arquivo já cifrado; não substitui o preenchimento nativo.",
+    "opaque-pack": "Use dois arquivos já cifrados e suas respectivas chaves.",
+    "pq-key-wrap": "O CLI recebe caminhos. Guarde o arquivo de recuperação separado do pacote.",
+    "--security-check": "Tenta bloquear Argon2id e cache simultaneamente. A reserva de 2 GiB é para o processo; isso não certifica proteção física R3.",
+    "--roughtime-check": "Consulta a fonte de hora assinada; exige rede e não carrega chaves.",
+    "--attestation-check": "Verifica o convidado SEV-SNP e a política assinada; não certifica DMA.",
+}
+CONFIRM = {
+    "policy-advance": "Avançar o piso pode impedir a abertura de arquivos antigos neste ambiente. Confirma que os arquivos necessários já foram migrados?",
+    "salt-enroll-counter": "O comando altera o estado usado pelo contador protegido. Confirma que o TPM está provisionado e que você tem o estado anterior, se necessário?",
+    "iv-journal-migrate": "Confirma que todos os gravadores foram parados e que você passará a usar apenas o novo diário?",
+}
+BOUNDS = {
+    "group": (1, 2**32-1), "user": (1, 2**32-1), "lanes": (1, 64),
+    "threshold": (2, 32), "shares": (2, 32), "passes": (4, 16),
+    "bucket-mib": (1, 64),
 }
 
 def checked_path(raw, kind, title):
@@ -71,7 +154,7 @@ def checked_path(raw, kind, title):
         if not p.parent.is_dir():
             raise ValueError(f"{title}: escolha uma pasta existente.")
         if os.path.lexists(p):
-            if kind == "output":
+            if kind in ("output", "prefix"):
                 raise ValueError(f"{title}: já existe. Escolha outro nome.")
             if p.is_symlink() or not p.is_file():
                 raise ValueError(f"{title}: o diário precisa ser um arquivo regular, não um link.")
@@ -79,14 +162,40 @@ def checked_path(raw, kind, title):
 
 def make_command(binary, task, values):
     args = [os.fspath(binary), task]
-    inputs, outputs = [], []
+    inputs, outputs, numbers = [], [], {}
+    flags = {field[0] for field in FORMS[task]}
+    if set(values) - flags:
+        raise ValueError("Opção não reconhecida para esta operação.")
+    if task in ("seal", "unlock") and bool(values.get("key")) == bool(values.get("key-share")):
+        raise ValueError("Escolha uma chave única ou um conjunto de cotas.")
+    if task == "cost-check" and values.get("upgrade-out") and not values.get("target-ms"):
+        raise ValueError("Defina a meta em ms para gravar um registro atualizado.")
     for flag, label, kind, _ in FORMS[task]:
         raw = values.get(flag, "")
         if not raw:
-            if flag in OPTIONAL:
+            if flag in OPTIONAL.get(task, ()):
                 continue
             raise ValueError(f"Preencha: {label}.")
-        if kind == "text":
+        if kind == "check":
+            if raw is not True:
+                raise ValueError(f"{label}: opção inválida.")
+            args.append(f"--{flag}")
+            continue
+        if kind == "inputs":
+            if not isinstance(raw, (tuple, list)) or not 2 <= len(raw) <= 32:
+                raise ValueError("Selecione de 2 a 32 arquivos de cota.")
+            parts = [checked_path(p, "input", label) for p in raw]
+            resolved = [p.resolve() for p in parts]
+            if len(set(resolved)) != len(resolved):
+                raise ValueError("Não selecione a mesma cota mais de uma vez.")
+            inputs.extend(resolved)
+            for p in parts:
+                args.extend((f"--{flag}", os.fspath(p)))
+            continue
+        if kind == "profile":
+            if raw != "gpu-stream29":
+                raise ValueError("Perfil de derivação não reconhecido.")
+        elif kind == "text":
             raw = raw.strip()
             if flag == "day":
                 try:
@@ -95,17 +204,49 @@ def make_command(binary, task, values):
                 except ValueError:
                     raise ValueError("Use uma data válida no formato AAAA-MM-DD.") from None
             else:
-                limit = 64 if flag == "lanes" else 2**32 - 1 if flag in ("group","user") else 2**64 - 1
-                if not raw.isascii() or not raw.isdigit() or len(raw)>20 or not 1 <= int(raw) <= limit:
-                    raise ValueError(f"{label}: use um inteiro entre 1 e {limit}.")
+                low, high = BOUNDS.get(flag, (1, 2**64-1))
+                if not raw.isascii() or not raw.isdigit() or len(raw)>20 or not low <= int(raw) <= high:
+                    raise ValueError(f"{label}: use um inteiro entre {low} e {high}.")
+                numbers[flag] = int(raw)
         else:
             p = checked_path(raw, kind, label)
             raw = os.fspath(p)
-            (inputs if kind == "input" else outputs).append(p.resolve())
+            if kind == "prefix":
+                for n in range(1, numbers["shares"]+1):
+                    outputs.append(checked_path(f"{raw}.{n}.rxshare", "output", label).resolve())
+            else:
+                (inputs if kind == "input" else outputs).append(p.resolve())
         args.extend((f"--{flag}", raw))
+    if task == "key-split" and numbers["threshold"] > numbers["shares"]:
+        raise ValueError("O limiar não pode ser maior que o total de cotas.")
     if len(outputs) != len(set(outputs)) or set(inputs) & set(outputs):
         raise ValueError("Entradas, saídas e diário precisam de caminhos distintos.")
     return args
+
+def resolve_binary(script):
+    here = script.resolve().parent
+    adjacent = here / "randomx-cifra"
+    if os.path.lexists(adjacent):
+        return adjacent
+    # A checkout builds the Make target into build-cifra. Installed packages
+    # always keep the launcher and backend side by side.
+    source = here.parent
+    if here.name == "tools" and (source / "Makefile.cifra").is_file():
+        return source / "build-cifra" / "randomx-cifra"
+    return adjacent
+
+def describe_backend(binary):
+    try:
+        result = subprocess.run([os.fspath(binary), "--version"], shell=False,
+                                stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, errors="replace", timeout=3, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return "EXECUTÁVEL NÃO VALIDADO"
+    import re
+    version = re.search(r"cifra (v[0-9.]+) / (RXCIFR[0-9]+)", result.stdout)
+    if not version:
+        return "EXECUÇÃO LOCAL"
+    return f"{version[1]} · {version[2]}" + (" · SEM R3" if "sem R3" in result.stdout else "")
 
 def run_child(binary, args, messages, lock, state):
     rc = None
@@ -156,8 +297,7 @@ def desktop(binary):
     top=tk.Frame(root,bg=dark,padx=24,pady=13)
     top.pack(fill="x")
     tk.Label(top,text="RandomX-Cifra",bg=dark,fg="white",font=("DejaVu Sans",20,"bold")).pack(side="left")
-    variant_note=binary.parent.parent/"VARIANTE-GUI.txt"
-    label=variant_note.read_text(encoding="utf-8").strip() if variant_note.is_file() else "EXECUÇÃO LOCAL"
+    label=describe_backend(binary)
     tk.Label(top,text=label,bg=dark,fg="#c5eae1",font=("DejaVu Sans",9,"bold")).pack(side="right")
     body=ttk.Frame(root,padding=(20,14))
     body.pack(fill="both",expand=True)
@@ -172,8 +312,17 @@ def desktop(binary):
     title.pack(anchor="w")
     hint=ttk.Label(header,style="Hint.TLabel",wraplength=690)
     hint.pack(anchor="w",pady=(4,10))
-    fields=ttk.Frame(form,style="Card.TFrame")
-    fields.pack(fill="x")
+    viewport=ttk.Frame(form,style="Card.TFrame")
+    viewport.pack(fill="both",expand=True)
+    canvas=tk.Canvas(viewport,bg=card,highlightthickness=0)
+    scroll=ttk.Scrollbar(viewport,orient="vertical",command=canvas.yview)
+    canvas.configure(yscrollcommand=scroll.set)
+    canvas.pack(side="left",fill="both",expand=True)
+    scroll.pack(side="right",fill="y")
+    fields=ttk.Frame(canvas,style="Card.TFrame")
+    field_window=canvas.create_window((0,0),window=fields,anchor="nw")
+    fields.bind("<Configure>",lambda _:canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>",lambda e:canvas.itemconfigure(field_window,width=e.width))
     fields.columnconfigure(1,weight=1)
     commands=ttk.Frame(form,style="Card.TFrame")
     commands.pack(fill="x",pady=(12,4))
@@ -183,6 +332,8 @@ def desktop(binary):
                 relief="flat",padx=12,pady=8,state="disabled",wrap="word",highlightthickness=0)
     log.pack(fill="both",pady=(12,0))
     entries={}
+    multi_paths={}
+    editable=[]
     state={"busy":False,"cancel":False,"child":None,"close":False}
     lock=threading.Lock()
     messages=queue.Queue(maxsize=256)
@@ -207,10 +358,15 @@ def desktop(binary):
             current_out=entries["out"].get()
             if flag in ("in","cover-wav") and original and current_out in ("",original+".rxc",original+".wav"):
                 entries["out"].set(original+(".wav" if cover else ".rxc"))
-            if flag=="in" and not entries["target-out"].get():
-                entries["target-out"].set(p+".target")
+
 
     def browse(flag,kind,var):
+        if kind=="inputs":
+            selected=filedialog.askopenfilenames(parent=root,title="Selecionar arquivos de cota")
+            if selected:
+                multi_paths[flag]=tuple(selected)
+                var.set(f"{len(selected)} selecionada(s)")
+            return
         if kind=="input":
             p=filedialog.askopenfilename(parent=root,title="Selecionar arquivo")
         elif kind=="journal":
@@ -231,21 +387,46 @@ def desktop(binary):
         for w in fields.winfo_children():
             w.destroy()
         entries.clear()
+        multi_paths.clear()
+        editable.clear()
+        canvas.yview_moveto(0)
         title.configure(text=WORDS[task])
-        hint.configure(text=PAGE_HELP[task])
-        for row,(flag,label,kind,helptext) in enumerate(FORMS[task]):
+        hint.configure(text=PAGE_HELP.get(task,"Executa a operação no binário local, sem shell."))
+        row=0
+        for flag,label,kind,helptext in FORMS[task]:
             ttk.Label(fields,text=label,style="Card.TLabel").grid(row=row,column=0,sticky="w",padx=(0,12),pady=3)
-            var=tk.StringVar(root,dt.date.today().isoformat() if flag=="day" else "")
+            if kind=="check":
+                var=tk.BooleanVar(root,False)
+                widget=ttk.Checkbutton(fields,text="Ativar",variable=var)
+                idle="normal"
+            else:
+                var=tk.StringVar(root,dt.date.today().isoformat() if flag=="day" else "")
+                idle="readonly" if kind in ("profile","inputs") else "normal"
+                if kind=="profile":
+                    widget=ttk.Combobox(fields,textvariable=var,state=idle,values=("", "gpu-stream29"))
+                else:
+                    widget=ttk.Entry(fields,textvariable=var,state=idle)
             entries[flag]=var
-            e=ttk.Entry(fields,textvariable=var)
-            e.grid(row=row,column=1,sticky="ew",pady=3)
-            if kind!="text":
-                ttk.Button(fields,text="Escolher…",command=lambda f=flag,k=kind,v=var:browse(f,k,v)).grid(row=row,column=2,padx=(8,0))
+            widget.grid(row=row,column=1,sticky="ew",pady=3)
+            editable.append((widget,idle))
+            if kind not in ("text","profile","check"):
+                buttons=ttk.Frame(fields,style="Card.TFrame")
+                buttons.grid(row=row,column=2,padx=(8,0),sticky="w")
+                choose=ttk.Button(buttons,text="Escolher…",command=lambda f=flag,k=kind,v=var:browse(f,k,v))
+                choose.pack(side="left")
+                editable.append((choose,"normal"))
+                if kind=="inputs":
+                    def clear(f=flag,v=var):
+                        multi_paths.pop(f,None)
+                        v.set("")
+                    clear_btn=ttk.Button(buttons,text="Limpar",command=clear)
+                    clear_btn.pack(side="left",padx=(4,0))
+                    editable.append((clear_btn,"normal"))
+            row+=1
             if helptext:
-                e.configure(takefocus=True)
-        if task=="seal":
-            ttk.Label(fields,text="WAV, salt e desafio são opcionais. Não recrie o diário de uma ficha em uso.",
-                      style="Hint.TLabel",wraplength=675).grid(row=len(FORMS[task]),column=0,columnspan=3,sticky="w",pady=(5,0))
+                ttk.Label(fields,text=helptext,style="Hint.TLabel",wraplength=425).grid(
+                    row=row,column=1,columnspan=2,sticky="w",pady=(0,2))
+                row+=1
         go.configure(text=WORDS[task])
 
     def browse_tools():
@@ -257,11 +438,16 @@ def desktop(binary):
         panel=ttk.Frame(win,padding=15)
         panel.pack(fill="both",expand=True)
         ttk.Label(panel,text="Escolha o que quer preparar:").pack(anchor="w",pady=(0,8))
-        for cmd in ("info","keygen","saltgen","ivgen","iv-derive","authority-gen","policy-sign","--security-check"):
-            def pick(cmd=cmd):
-                win.destroy()
-                show(cmd)
-            ttk.Button(panel,text=WORDS[cmd],command=pick).pack(fill="x",pady=3)
+        notebook=ttk.Notebook(panel)
+        notebook.pack(fill="both",expand=True)
+        for section, tasks in TOOL_GROUPS.items():
+            group=ttk.Frame(notebook,padding=9)
+            notebook.add(group,text=section)
+            for cmd in tasks:
+                def pick(cmd=cmd):
+                    win.destroy()
+                    show(cmd)
+                ttk.Button(group,text=WORDS[cmd],command=pick).pack(fill="x",pady=2)
 
     def set_busy(value):
         state["busy"]=value
@@ -269,18 +455,21 @@ def desktop(binary):
         stop.configure(state="normal" if value else "disabled")
         for b in nav_buttons:
             b.configure(state="disabled" if value else "normal")
-        for w in fields.winfo_children():
-            if isinstance(w,(ttk.Entry,ttk.Button)):
-                w.configure(state="disabled" if value else "normal")
+        for widget,idle in editable:
+            widget.configure(state="disabled" if value else idle)
 
     def start():
         task=current.get()
         try:
-            argv=make_command(binary,task,{k:v.get() for k,v in entries.items()})
+            values={k:v.get() for k,v in entries.items()}
+            values.update(multi_paths)
+            argv=make_command(binary,task,values)
             if not binary.is_file() or not os.access(binary,os.X_OK):
                 raise ValueError("Executável randomx-cifra não encontrado ao lado da interface.")
         except (OSError, ValueError) as e:
             status.set(str(e))
+            return
+        if task in CONFIRM and not messagebox.askyesno(WORDS[task],CONFIRM[task],parent=root):
             return
         append("Executando: "+WORDS[task]+".\n",clear=True)
         with lock:
@@ -315,6 +504,7 @@ def desktop(binary):
                     root.destroy()
                     return
                 status.set("Concluído." if val==0 else "Operação interrompida." if val in (130,-2)
+                           else "Falha de proteção ou limpeza. Não reutilize a saída." if val==74
                            else "A operação não concluiu. Veja a mensagem abaixo.")
         root.after(70,tick)
 
@@ -339,7 +529,7 @@ def desktop(binary):
     root.mainloop()
 
 def main():
-    binary=Path(__file__).resolve().parent/"randomx-cifra"
+    binary=resolve_binary(Path(__file__))
     try:
         desktop(binary)
     except ImportError:

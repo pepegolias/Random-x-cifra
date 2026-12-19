@@ -146,7 +146,12 @@ offline-test: aes-expansion-test wide-kdf-test pq-v16-test channel-formats-test 
 qualified-test: $(BUILD)/randomx-cifra
 	@test -n "$(RXC_TEST_RAMFS)" || { echo 'Informe RXC_TEST_RAMFS (ramfs privado em host qualificado)' >&2; exit 2; }
 	python3 tests/cifra/pipeline.py --binary $(BUILD)/randomx-cifra --ramfs "$(RXC_TEST_RAMFS)"
-test: security-test pepper-input-test
+test: security-test pepper-input-test gui-test
+.PHONY: gui-test gui-ui-test
+gui-test:
+	python3 tests/cifra/gui_test.py
+gui-ui-test: $(BUILD)/randomx-cifra
+	xvfb-run -a python3 tests/cifra/gui_test.py --window $(BUILD)/randomx-cifra
 network-test: $(BUILD)/randomx-cifra
 	python3 tests/cifra/default_salt.py --binary $(BUILD)/randomx-cifra --report $(BUILD)/default-salt.json
 $(BUILD)/salt-clock-tests: $(BUILD)/tests/cifra/salt_clock.o $(BUILD)/tests/cifra/salt_transcript_fixture.o $(BUILD)/librandomx-cifra.a $(BUILD)/librandomx.a

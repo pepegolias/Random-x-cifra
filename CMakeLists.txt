@@ -517,6 +517,7 @@ if(RANDOMX_CIFRA_BUILD)
       COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/seal_cifra_elf.py" $<TARGET_FILE:randomx-cifra> ${CIFRA_SEAL_ARGS}
       VERBATIM)
     install(TARGETS randomx-cifra RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(PROGRAMS tools/randomx-cifra-gui DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()
   add_executable(cifra-test-driver EXCLUDE_FROM_ALL tests/cifra/driver.cpp)
   target_link_libraries(cifra-test-driver PRIVATE randomx-cifra-lib)
